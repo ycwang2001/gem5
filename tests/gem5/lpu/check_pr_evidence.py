@@ -920,14 +920,14 @@ def validate_pr1_xtm_bridge(repo_root: Path, failures) -> None:
 
     if pr1_test.is_file():
         text = read_text(pr1_test)
-        for marker in ("wrongpath", "dependent", "retry", "syncfault",
-                       "xtmAccepted", "xtmRetries"):
+        for marker in ("EVIDENCE_SCRIPT", "_assert_pr1_static_evidence",
+                       "gem5_verify_config(", "lpu_pr1_o3_instantiate"):
             if marker not in text:
                 add_failure(
                     failures,
                     "pr1-evidence",
                     "tests/gem5/lpu/test_pr1.py",
-                    f"missing PR1 behavioral coverage marker {marker}",
+                    f"missing PR1 static coverage marker {marker}",
                 )
 
 

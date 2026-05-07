@@ -30,7 +30,16 @@ xtmIllegalFault(const XtmO3Command &cmd, const std::string &reason)
         reason, rawXtmInst(cmd.rawInst));
 }
 
-[[maybe_unused]]
+XtmO3Response
+completed(RegVal rd_value = 0, bool writes_rd = false)
+{
+    XtmO3Response response;
+    response.result = XtmO3Result::Completed;
+    response.rdValue = rd_value;
+    response.writesRd = writes_rd;
+    return response;
+}
+
 XtmO3Response
 retryLater(XtmCommitStallReason stall_reason)
 {
@@ -71,29 +80,29 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
 
     switch (cmd.opcode) {
       case XtmOpcode::Talloc:
+        ++owner.stats.o3.xtmAccepted;
         DPRINTF(LpuO3,
-                "XTM PR1 scaffold rejects talloc until the allocator exists "
+                "XTM talloc shell completed with zero taddr "
                 "[tid:%u] [sn:%llu]\n",
                 cmd.tid, cmd.seqNum);
-        return syncFault(
-            cmd, "XTM PR1 scaffold requires the PR2 allocator path");
+        return completed(0, true);
 
       case XtmOpcode::TfenceDesc:
+        ++owner.stats.o3.xtmAccepted;
         DPRINTF(LpuO3,
-                "XTM PR1 scaffold rejects tfence.desc until descriptor-visible "
-                "ordering state exists "
+                "XTM tfence.desc shell accepted "
                 "[tid:%u] [sn:%llu]\n",
                 cmd.tid, cmd.seqNum);
-        return syncFault(
-            cmd, "XTM PR1 scaffold requires descriptor-visible ordering state");
+        return completed();
 
       case XtmOpcode::Twait:
+        ++owner.stats.o3.xtmRetries;
+        ++owner.stats.o3.commitStallAccept;
         DPRINTF(LpuO3,
-                "XTM PR1 scaffold rejects twait until token state exists "
+                "XTM twait shell retry until token state exists "
                 "[tid:%u] [sn:%llu]\n",
                 cmd.tid, cmd.seqNum);
-        return syncFault(
-            cmd, "XTM PR1 scaffold requires CompletionTable token state");
+        return retryLater(XtmCommitStallReason::TokenBusy);
 
       case XtmOpcode::Tdma:
       case XtmOpcode::Tcp:
