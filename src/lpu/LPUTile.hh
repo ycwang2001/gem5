@@ -20,6 +20,7 @@ class System;
 namespace lpu
 {
 
+class CompletionTable;
 class LpuO3Bridge;
 
 class LPUTile : public ClockedObject
@@ -154,6 +155,7 @@ class LPUTile : public ClockedObject
     CpuSidePort cpuSidePort;
     GmemPort gmemPort;
     EventFunctionWrapper tickEvent;
+    std::unique_ptr<CompletionTable> completionTable;
     std::unique_ptr<LpuO3Bridge> o3Bridge;
 
     Addr smemBase;

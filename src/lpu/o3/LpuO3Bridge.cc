@@ -7,6 +7,7 @@
 #include "arch/riscv/types.hh"
 #include "debug/LpuO3.hh"
 #include "lpu/LPUTile.hh"
+#include "lpu/state/completion_table.hh"
 
 namespace gem5
 {
@@ -60,20 +61,45 @@ syncFault(const XtmO3Command &cmd, const std::string &reason)
     return response;
 }
 
+DebugId
+debugIdFor(const XtmO3Command &cmd)
+{
+    DebugId debug_id;
+    debug_id.tid = cmd.tid;
+    debug_id.seqNum = cmd.seqNum;
+    debug_id.moduleId = 1;
+    return debug_id;
+}
+
+LpuReqHeader
+bridgeHeader(const XtmO3Command &cmd, const char *dest)
+{
+    LpuReqHeader header;
+    header.sourceModule = "LpuO3Bridge";
+    header.destModule = dest;
+    header.lifetime = PayloadLifetime::UntilAcceptCommit;
+    header.ownership = PayloadOwnership::CopiedBytes;
+    header.copyMovePolicy = "copy-scalar-operands";
+    header.readyTick = curTick();
+    header.tid = cmd.tid;
+    header.seqNum = cmd.seqNum;
+    header.debugId = debugIdFor(cmd);
+    return header;
+}
+
+TfeAcceptId
+acceptIdFor(const XtmO3Command &cmd)
+{
+    const uint64_t tid_part = static_cast<uint64_t>(cmd.tid + 1) << 56;
+    const uint64_t seq_part = static_cast<uint64_t>(cmd.seqNum);
+    const uint64_t accept_id = tid_part ^ seq_part;
+    return accept_id == 0 ? 1 : accept_id;
+}
+
 } // namespace
 
 LpuO3Bridge::LpuO3Bridge(LPUTile &owner) : owner(owner)
 {
-}
-
-std::size_t
-LpuO3Bridge::RobKeyHash::operator()(const RobKey &key) const
-{
-    const auto tid_hash = std::hash<ThreadID>{}(key.tid);
-    const auto seq_hash = std::hash<InstSeqNum>{}(key.seqNum);
-
-    return tid_hash ^ (seq_hash + 0x9e3779b9 + (tid_hash << 6) +
-                       (tid_hash >> 2));
 }
 
 LpuO3Bridge::XtmAttemptRecord &
@@ -225,33 +251,127 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
         }
 
       case XtmOpcode::Tcp:
-        ++owner.stats.o3.xtmAccepted;
-        DPRINTF(LpuO3,
-                "XTM tcp PR1 shell accepted with synthetic token "
-                "[tid:%u] [sn:%llu]\n",
-                cmd.tid, cmd.seqNum);
         {
-            auto response = completed(1, true);
+            CompletionReserveReq reserve_req;
+            reserve_req.header = bridgeHeader(cmd, "CompletionTable");
+            reserve_req.acceptId = acceptIdFor(cmd);
+            reserve_req.robKey = RobKey{cmd.tid, cmd.seqNum};
+            reserve_req.engine = CompletionEngine::Tcp;
+
+            auto reserve_resp =
+                owner.completionTable->reserveAccept(reserve_req);
+            if (reserve_resp.status == LpuStatus::Stall) {
+                ++owner.stats.o3.xtmRetries;
+                ++owner.stats.o3.commitStallAccept;
+                DPRINTF(LpuO3,
+                        "XTM tcp waits for CompletionTable slot "
+                        "[tid:%u] [sn:%llu]\n",
+                        cmd.tid, cmd.seqNum);
+                recordRetry(cmd,
+                    XtmCommitStallReason::CompletionSlotUnavailable);
+                return retryLater(
+                    XtmCommitStallReason::CompletionSlotUnavailable);
+            }
+            if (reserve_resp.status != LpuStatus::Accept) {
+                eraseRobKey(cmd.tid, cmd.seqNum);
+                return syncFault(cmd, "XTM tcp CompletionTable reserve failed");
+            }
+
+            CompletionCommitAcceptReq commit_req;
+            commit_req.header = bridgeHeader(cmd, "CompletionTable");
+            commit_req.acceptId = reserve_req.acceptId;
+            commit_req.robKey = reserve_req.robKey;
+            commit_req.provisionalToken =
+                reserve_resp.reservation.provisionalToken;
+            commit_req.reservation = reserve_resp.reservation;
+            commit_req.downstreamReservationsCommitted = true;
+            commit_req.debugId = reserve_resp.debugId;
+
+            auto commit_resp =
+                owner.completionTable->commitAccept(commit_req);
+            if (commit_resp.status != LpuStatus::Accept) {
+                CompletionAbortAcceptReq abort_req;
+                abort_req.header = bridgeHeader(cmd, "CompletionTable");
+                abort_req.acceptId = reserve_req.acceptId;
+                abort_req.robKey = reserve_req.robKey;
+                abort_req.provisionalToken =
+                    reserve_resp.reservation.provisionalToken;
+                abort_req.reservation = reserve_resp.reservation;
+                abort_req.reason = TfeReservationAbortReason::Reject;
+                abort_req.debugId = reserve_resp.debugId;
+                owner.completionTable->abortAccept(abort_req);
+                eraseRobKey(cmd.tid, cmd.seqNum);
+                return syncFault(cmd, "XTM tcp CompletionTable commit failed");
+            }
+
+            ++owner.stats.o3.xtmAccepted;
+            DPRINTF(LpuO3,
+                    "XTM tcp accepted with CompletionTable token %#llx "
+                    "[tid:%u] [sn:%llu]\n",
+                    static_cast<unsigned long long>(
+                        commit_resp.publishedToken.bits),
+                    cmd.tid, cmd.seqNum);
+            auto response = completed(commit_resp.publishedToken.bits, true);
             recordAccepted(cmd, response);
             return response;
         }
 
       case XtmOpcode::Twait:
-        ++owner.stats.o3.xtmRetries;
-        ++owner.stats.o3.commitStallAccept;
-        DPRINTF(LpuO3,
-                "XTM twait shell retry until token state exists "
-                "[tid:%u] [sn:%llu]\n",
-                cmd.tid, cmd.seqNum);
-        recordRetry(cmd, XtmCommitStallReason::TokenBusy);
-        return retryLater(XtmCommitStallReason::TokenBusy);
+        {
+            CompletionWaitReq wait_req;
+            wait_req.header = bridgeHeader(cmd, "CompletionTable");
+            wait_req.token = Token{static_cast<uint64_t>(cmd.rs1)};
+            auto wait_resp = owner.completionTable->wait(wait_req);
+
+            if (wait_resp.status == LpuStatus::Stall) {
+                ++owner.stats.o3.xtmRetries;
+                ++owner.stats.o3.commitStallAccept;
+                DPRINTF(LpuO3,
+                        "XTM twait retry on busy token %#llx "
+                        "[tid:%u] [sn:%llu]\n",
+                        static_cast<unsigned long long>(cmd.rs1),
+                        cmd.tid, cmd.seqNum);
+                recordRetry(cmd, XtmCommitStallReason::TokenBusy);
+                return retryLater(XtmCommitStallReason::TokenBusy);
+            }
+            if (wait_resp.status == LpuStatus::DoneOk ||
+                wait_resp.status == LpuStatus::DoneErr) {
+                ++owner.stats.o3.xtmAccepted;
+                auto response = completed();
+                recordAccepted(cmd, response);
+                return response;
+            }
+
+            eraseRobKey(cmd.tid, cmd.seqNum);
+            return syncFault(cmd, "XTM twait invalid or stale token");
+        }
+
+      case XtmOpcode::Tquery:
+        {
+            CompletionQueryReq query_req;
+            query_req.header = bridgeHeader(cmd, "CompletionTable");
+            query_req.token = Token{static_cast<uint64_t>(cmd.rs1)};
+            query_req.observeTerminal = true;
+            auto query_resp = owner.completionTable->query(query_req);
+
+            if (query_resp.status == LpuStatus::Accept ||
+                query_resp.status == LpuStatus::DoneOk ||
+                query_resp.status == LpuStatus::DoneErr) {
+                ++owner.stats.o3.xtmAccepted;
+                auto response = completed(query_resp.isaStateBits, true);
+                recordAccepted(cmd, response);
+                return response;
+            }
+
+            eraseRobKey(cmd.tid, cmd.seqNum);
+            return syncFault(cmd, "XTM tquery invalid or stale token");
+        }
 
       case XtmOpcode::Tdma:
       case XtmOpcode::TmmaLaunch:
       case XtmOpcode::Tld:
       case XtmOpcode::Tst:
       case XtmOpcode::Tfree:
-      case XtmOpcode::Tquery:
         DPRINTF(LpuO3,
                 "XTM PR1 scaffold rejects unsupported op [tid:%u] [sn:%llu]\n",
                 cmd.tid, cmd.seqNum);

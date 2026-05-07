@@ -3,6 +3,7 @@
 
 #include <unordered_map>
 
+#include "lpu/common/LpuTypes.hh"
 #include "lpu/Xtm.hh"
 
 namespace gem5::lpu
@@ -21,22 +22,6 @@ class LpuO3Bridge
     void notifyDynInstExecuted(ThreadID tid, InstSeqNum seq_num);
 
   private:
-    struct RobKey
-    {
-        ThreadID tid = InvalidThreadID;
-        InstSeqNum seqNum = 0;
-
-        bool operator==(const RobKey &that) const
-        {
-            return tid == that.tid && seqNum == that.seqNum;
-        }
-    };
-
-    struct RobKeyHash
-    {
-        std::size_t operator()(const RobKey &key) const;
-    };
-
     struct XtmAttemptRecord
     {
         XtmOpcode opcode = XtmOpcode::Tdma;

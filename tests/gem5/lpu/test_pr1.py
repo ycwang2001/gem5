@@ -451,7 +451,7 @@ gem5_verify_config(
             match_stdout=True,
         ),
         lpu_o3_stat("xtmIssued", "[1-9][0-9]*"),
-        lpu_o3_stat("xtmAccepted", "0"),
+        lpu_o3_stat("xtmAccepted", "1"),
         lpu_o3_stat("xtmRetries", "[1-9][0-9]*"),
     ),
     config=CONFIG_PATH,

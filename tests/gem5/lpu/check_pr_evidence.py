@@ -201,7 +201,7 @@ def function_call_block(text: str, func_name: str, name: str) -> Optional[str]:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Validate static evidence for the LPUTile PR0/PR1 shell."
+        description="Validate static evidence for the LPUTile PR0-PR2 shell."
     )
     parser.add_argument(
         "--repo-root",
@@ -998,7 +998,7 @@ def validate_pr1_xtm_bridge(repo_root: Path, failures) -> None:
                 "lpu_pr1_retrylater_idempotent",
                 "retry",
                 "before-twait",
-                {"xtmIssued": "[1-9][0-9]*", "xtmAccepted": "0",
+                {"xtmIssued": "[1-9][0-9]*", "xtmAccepted": "1",
                  "xtmRetries": "[1-9][0-9]*"},
             ),
         )
@@ -1127,6 +1127,160 @@ def validate_pr1_xtm_bridge(repo_root: Path, failures) -> None:
                 )
 
 
+def validate_pr2_completion_table(repo_root: Path, failures) -> None:
+    required = (
+        "src/lpu/common/LpuTypes.hh",
+        "src/lpu/common/LpuClockedModule.hh",
+        "src/lpu/common/LpuClockedModule.cc",
+        "src/lpu/common/SConscript",
+        "src/lpu/state/token.hh",
+        "src/lpu/state/completion_table.hh",
+        "src/lpu/state/completion_table.cc",
+        "src/lpu/state/SConscript",
+        "tests/gem5/lpu/test_pr2.py",
+    )
+    for rel_path in required:
+        require_file(repo_root, failures, rel_path)
+
+    common_sconscript = repo_root / "src" / "lpu" / "common" / "SConscript"
+    if common_sconscript.is_file() and "LpuClockedModule.cc" not in read_text(common_sconscript):
+        add_failure(
+            failures,
+            "pr2-evidence",
+            "src/lpu/common/SConscript",
+            "missing LpuClockedModule.cc source registration",
+        )
+
+    state_sconscript = repo_root / "src" / "lpu" / "state" / "SConscript"
+    if state_sconscript.is_file() and "completion_table.cc" not in read_text(state_sconscript):
+        add_failure(
+            failures,
+            "pr2-evidence",
+            "src/lpu/state/SConscript",
+            "missing completion_table.cc source registration",
+        )
+
+    token_hh = repo_root / "src" / "lpu" / "state" / "token.hh"
+    if token_hh.is_file():
+        text = read_text(token_hh)
+        for marker in (
+            "enum class CompletionEngine",
+            "struct TokenBits",
+            "encodeToken",
+            "decodeToken",
+            "slot",
+            "epoch",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr2-evidence",
+                    "src/lpu/state/token.hh",
+                    f"missing token encoding marker {marker}",
+                )
+
+    table_hh = repo_root / "src" / "lpu" / "state" / "completion_table.hh"
+    if table_hh.is_file():
+        text = read_text(table_hh)
+        for marker in (
+            "class CompletionTable",
+            "reserveAccept",
+            "commitAccept",
+            "abortAccept",
+            "tryUpdate",
+            "query",
+            "wait",
+            "tryRecycleObserved",
+            "peekToken",
+            "TerrMirrorEvent",
+            "serialize",
+            "unserialize",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr2-evidence",
+                    "src/lpu/state/completion_table.hh",
+                    f"missing CompletionTable interface marker {marker}",
+                )
+
+    table_cc = repo_root / "src" / "lpu" / "state" / "completion_table.cc"
+    if table_cc.is_file():
+        text = read_text(table_cc)
+        for marker in (
+            "ReservedNonVisible",
+            "AllocatedBusy",
+            "VisDoneDoneOk",
+            "VisDoneDoneErr",
+            "terrMirrorQueue",
+            "terrMirrorSuppressed",
+            "completionSlotState",
+            "completionFreeFifo",
+            "StaleToken",
+            "resourceMask",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr2-evidence",
+                    "src/lpu/state/completion_table.cc",
+                    f"missing CompletionTable behavior marker {marker}",
+                )
+
+    lpu_hh = repo_root / "src" / "lpu" / "LPUTile.hh"
+    if lpu_hh.is_file() and "std::unique_ptr<CompletionTable>" not in read_text(lpu_hh):
+        add_failure(
+            failures,
+            "pr2-evidence",
+            "src/lpu/LPUTile.hh",
+            "missing LPUTile CompletionTable ownership",
+        )
+
+    lpu_cc = repo_root / "src" / "lpu" / "LPUTile.cc"
+    if lpu_cc.is_file():
+        text = read_text(lpu_cc)
+        for marker in (
+            "std::make_unique<CompletionTable>",
+            "completionTable->drain()",
+            "completionTable->serialize(cp)",
+            "completionTable->unserialize(cp)",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr2-evidence",
+                    "src/lpu/LPUTile.cc",
+                    f"missing LPUTile CompletionTable hook {marker}",
+                )
+
+    bridge_cc = repo_root / "src" / "lpu" / "o3" / "LpuO3Bridge.cc"
+    if bridge_cc.is_file():
+        text = read_text(bridge_cc)
+        for marker in (
+            "CompletionReserveReq",
+            "reserveAccept",
+            "commitAccept",
+            "CompletionQueryReq",
+            "CompletionWaitReq",
+            "CompletionEngine::Tcp",
+            "Token{static_cast<uint64_t>(cmd.rs1)}",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr2-evidence",
+                    "src/lpu/o3/LpuO3Bridge.cc",
+                    f"missing bridge CompletionTable marker {marker}",
+                )
+        if "synthetic token" in text:
+            add_failure(
+                failures,
+                "pr2-evidence",
+                "src/lpu/o3/LpuO3Bridge.cc",
+                "PR2 bridge must not return the PR1 synthetic token",
+            )
+
+
 def main() -> int:
     args = parse_args()
     repo_root = args.repo_root.resolve()
@@ -1152,6 +1306,7 @@ def main() -> int:
 
         validate_xtm_docs(repo_root, failures)
         validate_pr1_xtm_bridge(repo_root, failures)
+        validate_pr2_completion_table(repo_root, failures)
         validate_no_non_pr0_claims(repo_root, failures)
     except OSError as exc:
         print(f"PR evidence: ERROR\nERROR {exc}")

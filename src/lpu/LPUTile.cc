@@ -5,6 +5,7 @@
 #include "debug/LpuSMEM.hh"
 #include "debug/LpuTrace.hh"
 #include "lpu/o3/LpuO3Bridge.hh"
+#include "lpu/state/completion_table.hh"
 #include "mem/packet.hh"
 #include "sim/serialize.hh"
 #include "sim/system.hh"
@@ -151,6 +152,8 @@ LPUTile::LPUTile(const Params &p)
       cpuSidePort(name() + ".cpu_side", *this),
       gmemPort(name() + ".gmem"),
       tickEvent([this]{ processTick(); }, name() + ".tick"),
+      completionTable(std::make_unique<CompletionTable>(
+          name() + ".completion", p.completion_entries, this)),
       o3Bridge(std::make_unique<LpuO3Bridge>(*this)),
       smemBase(p.smem_base),
       smemSize(p.smem_size),
@@ -287,7 +290,12 @@ LPUTile::notifyXtmDynInstExecuted(ThreadID tid, InstSeqNum seq_num)
 DrainState
 LPUTile::drain()
 {
-    DPRINTF(LpuDrain, "LPUTile shell drained with no accepted work\n");
+    ++stats.drain.requests;
+    if (completionTable->drain() != DrainState::Drained) {
+        DPRINTF(LpuDrain, "LPUTile drain waits on completion reservations\n");
+        return DrainState::Draining;
+    }
+    DPRINTF(LpuDrain, "LPUTile drained\n");
     return DrainState::Drained;
 }
 
@@ -322,6 +330,7 @@ LPUTile::serialize(CheckpointOut &cp) const
     paramOut(cp, "traceIncludePayloadDigest", traceIncludePayloadDigest);
     paramOut(cp, "traceIncludePayloadPreview", traceIncludePayloadPreview);
     paramOut(cp, "traceMaxQueuedRecords", traceMaxQueuedRecords);
+    completionTable->serialize(cp);
 }
 
 void
@@ -393,6 +402,7 @@ LPUTile::unserialize(CheckpointIn &cp)
              restoredTraceMaxQueuedRecords != traceMaxQueuedRecords,
              "%s checkpoint manifest does not match current config\n",
              name());
+    completionTable->unserialize(cp);
 }
 
 void

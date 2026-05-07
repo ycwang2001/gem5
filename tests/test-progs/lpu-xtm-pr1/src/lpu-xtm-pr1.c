@@ -101,6 +101,18 @@ xtmTwait(uint64_t token)
         : "memory");
 }
 
+static inline uint64_t
+xtmTquery(uint64_t token)
+{
+    uint64_t rd = 0;
+    asm volatile(
+        ".insn r 0x0b, 0x0, 0x18, %0, %1, x0"
+        : "=r"(rd)
+        : "r"(token)
+        : "memory");
+    return rd;
+}
+
 static int
 runDependentTalloc(void)
 {
@@ -190,7 +202,7 @@ runAcceptedLaunchYoungerSquash(void)
         youngerSquashGateNumerator / youngerSquashGateDenominator;
     uint64_t token = xtmTcp(0);
 
-    if (token != 1) {
+    if (token == 0) {
         return 13;
     }
     if (!gate) {
@@ -257,10 +269,28 @@ runReservedSyncFault(void)
 static int
 runRetryTwait(void)
 {
+    uint64_t token = xtmTcp(0);
+    if (token == 0) {
+        return 15;
+    }
     emitMsg("before-twait\n");
-    xtmTwait(0);
+    xtmTwait(token);
     emitMsg("after-twait\n");
     return 6;
+}
+
+static int
+runQueryBusy(void)
+{
+    uint64_t token = xtmTcp(0);
+    uint64_t state = xtmTquery(token);
+
+    if (token == 0 || state != 0) {
+        return 16;
+    }
+
+    emitMsg("tquery-busy-ok\n");
+    return 0;
 }
 
 int
@@ -297,6 +327,9 @@ main(int argc, char **argv)
     }
     if (strcmp(mode, "retry") == 0) {
         return runRetryTwait();
+    }
+    if (strcmp(mode, "query-busy") == 0) {
+        return runQueryBusy();
     }
 
     emitMsg("unknown-mode\n");
