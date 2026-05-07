@@ -42,6 +42,8 @@ class LPUTile : public ClockedObject
     void serialize(CheckpointOut &cp) const override;
     void unserialize(CheckpointIn &cp) override;
     XtmO3Response tryExecuteAtRobHead(const XtmO3Command &cmd);
+    void squashXtmYoungerThan(ThreadID tid, InstSeqNum seq_num);
+    void notifyXtmDynInstExecuted(ThreadID tid, InstSeqNum seq_num);
 
   private:
     friend class LpuO3Bridge;

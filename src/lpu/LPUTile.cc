@@ -269,6 +269,18 @@ LPUTile::tryExecuteAtRobHead(const XtmO3Command &cmd)
     return o3Bridge->tryExecuteAtRobHead(cmd);
 }
 
+void
+LPUTile::squashXtmYoungerThan(ThreadID tid, InstSeqNum seq_num)
+{
+    o3Bridge->squashYoungerThan(tid, seq_num);
+}
+
+void
+LPUTile::notifyXtmDynInstExecuted(ThreadID tid, InstSeqNum seq_num)
+{
+    o3Bridge->notifyDynInstExecuted(tid, seq_num);
+}
+
 DrainState
 LPUTile::drain()
 {

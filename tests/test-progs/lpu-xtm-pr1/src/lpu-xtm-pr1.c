@@ -33,6 +33,48 @@ xtmTallocBadReserved(uint64_t request, uint64_t reserved)
 }
 
 static inline void
+xtmTdma(uint64_t descriptor)
+{
+    uint64_t rd = 0;
+    asm volatile(
+        ".insn r 0x0b, 0x1, 0x08, %0, %1, x0"
+        : "=r"(rd)
+        : "r"(descriptor)
+        : "memory");
+}
+
+static inline void
+xtmTmmaLaunch(uint64_t descriptor)
+{
+    uint64_t rd = 0;
+    asm volatile(
+        ".insn r 0x0b, 0x1, 0x0a, %0, %1, x0"
+        : "=r"(rd)
+        : "r"(descriptor)
+        : "memory");
+}
+
+static inline void
+xtmTfree(uint64_t taddr)
+{
+    asm volatile(
+        ".insn r 0x0b, 0x0, 0x01, x0, %0, x0"
+        :
+        : "r"(taddr)
+        : "memory");
+}
+
+static inline void
+xtmTfenceDesc(void)
+{
+    asm volatile(
+        ".insn r 0x0b, 0x0, 0x02, x0, x0, x0"
+        :
+        :
+        : "memory");
+}
+
+static inline void
 xtmTwait(uint64_t token)
 {
     asm volatile(
@@ -57,18 +99,105 @@ runDependentTalloc(void)
 }
 
 static int
-runWrongPathTalloc(void)
+runWrongPathTmmaLaunch(void)
 {
     volatile int gate = 1;
     if (gate) {
         goto skipped_xtm;
     }
 
-    (void)xtmTalloc(1);
+    xtmTmmaLaunch(0);
+    return 10;
+
+  skipped_xtm:
+    emitMsg("wrongpath-tmma-launch-ok\n");
+    return 0;
+}
+
+static int
+runWrongPathTdma(void)
+{
+    volatile int gate = 1;
+    if (gate) {
+        goto skipped_xtm;
+    }
+
+    xtmTdma(0);
     return 4;
 
   skipped_xtm:
-    emitMsg("wrongpath-ok\n");
+    emitMsg("wrongpath-tdma-ok\n");
+    return 0;
+}
+
+static int
+runWrongPathTfree(void)
+{
+    volatile int gate = 1;
+    if (gate) {
+        goto skipped_xtm;
+    }
+
+    xtmTfree(0);
+    return 7;
+
+  skipped_xtm:
+    emitMsg("wrongpath-tfree-ok\n");
+    return 0;
+}
+
+static int
+runWrongPathTfenceDesc(void)
+{
+    volatile int gate = 1;
+    if (gate) {
+        goto skipped_xtm;
+    }
+
+    xtmTfenceDesc();
+    return 8;
+
+  skipped_xtm:
+    emitMsg("wrongpath-tfence-desc-ok\n");
+    return 0;
+}
+
+static int
+runAcceptedTfenceDescYoungerSquash(void)
+{
+    volatile int gate = 0;
+
+    xtmTfenceDesc();
+    if (!gate) {
+        goto skip_younger;
+    }
+
+    (void)xtmTalloc(1);
+    return 9;
+
+  skip_younger:
+    emitMsg("accepted-tfence-younger-squash-ok\n");
+    return 0;
+}
+
+static int
+runAcceptedTallocYoungerSquash(void)
+{
+    volatile int gate = 0;
+    uint64_t token = xtmTalloc(1);
+
+    if (token != 0) {
+        return 11;
+    }
+    if (!gate) {
+        goto skip_younger;
+    }
+
+    xtmTfenceDesc();
+    return 12;
+
+  skip_younger:
+    emitMsg("accepted-talloc-younger-squash-ok\n");
     return 0;
 }
 
@@ -97,8 +226,23 @@ main(int argc, char **argv)
     if (strcmp(mode, "dependent") == 0) {
         return runDependentTalloc();
     }
-    if (strcmp(mode, "wrongpath") == 0) {
-        return runWrongPathTalloc();
+    if (strcmp(mode, "wrongpath-tmma-launch") == 0) {
+        return runWrongPathTmmaLaunch();
+    }
+    if (strcmp(mode, "wrongpath-tdma") == 0) {
+        return runWrongPathTdma();
+    }
+    if (strcmp(mode, "wrongpath-tfree") == 0) {
+        return runWrongPathTfree();
+    }
+    if (strcmp(mode, "wrongpath-tfence-desc") == 0) {
+        return runWrongPathTfenceDesc();
+    }
+    if (strcmp(mode, "accepted-younger-squash") == 0) {
+        return runAcceptedTfenceDescYoungerSquash();
+    }
+    if (strcmp(mode, "accepted-talloc-younger-squash") == 0) {
+        return runAcceptedTallocYoungerSquash();
     }
     if (strcmp(mode, "syncfault") == 0) {
         return runReservedSyncFault();

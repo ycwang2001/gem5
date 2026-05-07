@@ -139,11 +139,11 @@ gem5_verify_config(
 )
 
 gem5_verify_config(
-    name="lpu_pr1_wrongpath_no_side_effect",
+    name="wrong_path_tmma_launch_no_token",
     fixtures=(XTM_PROGRAM,),
     verifiers=(
         MatchGuestOutput(
-            re.compile(r"wrongpath-ok"),
+            re.compile(r"wrongpath-tmma-launch-ok"),
             match_stderr=False,
             match_stdout=True,
         ),
@@ -164,7 +164,187 @@ gem5_verify_config(
         "--binary",
         XTM_PROGRAM_PATH,
         "--binary-args",
-        "wrongpath",
+        "wrongpath-tmma-launch",
+        "--max-tick",
+        "500000000",
+    ],
+    valid_isas=(constants.riscv_tag,),
+    valid_variants=(constants.opt_tag,),
+    valid_hosts=constants.supported_hosts,
+    length=constants.quick_tag,
+)
+
+gem5_verify_config(
+    name="wrong_path_tdma_no_queue_entry",
+    fixtures=(XTM_PROGRAM,),
+    verifiers=(
+        MatchGuestOutput(
+            re.compile(r"wrongpath-tdma-ok"),
+            match_stderr=False,
+            match_stdout=True,
+        ),
+        MatchExitOutput(
+            re.compile(
+                r"Exiting @ tick [0-9]+ because "
+                r"exiting with last active thread context"
+            ),
+            match_stderr=False,
+            match_stdout=True,
+        ),
+        lpu_o3_stat("xtmIssued", "0"),
+        lpu_o3_stat("xtmAccepted", "0"),
+        lpu_o3_stat("xtmRetries", "0"),
+    ),
+    config=CONFIG_PATH,
+    config_args=[
+        "--binary",
+        XTM_PROGRAM_PATH,
+        "--binary-args",
+        "wrongpath-tdma",
+        "--max-tick",
+        "500000000",
+    ],
+    valid_isas=(constants.riscv_tag,),
+    valid_variants=(constants.opt_tag,),
+    valid_hosts=constants.supported_hosts,
+    length=constants.quick_tag,
+)
+
+gem5_verify_config(
+    name="wrong_path_tfree_no_release",
+    fixtures=(XTM_PROGRAM,),
+    verifiers=(
+        MatchGuestOutput(
+            re.compile(r"wrongpath-tfree-ok"),
+            match_stderr=False,
+            match_stdout=True,
+        ),
+        MatchExitOutput(
+            re.compile(
+                r"Exiting @ tick [0-9]+ because "
+                r"exiting with last active thread context"
+            ),
+            match_stderr=False,
+            match_stdout=True,
+        ),
+        lpu_o3_stat("xtmIssued", "0"),
+        lpu_o3_stat("xtmAccepted", "0"),
+        lpu_o3_stat("xtmRetries", "0"),
+    ),
+    config=CONFIG_PATH,
+    config_args=[
+        "--binary",
+        XTM_PROGRAM_PATH,
+        "--binary-args",
+        "wrongpath-tfree",
+        "--max-tick",
+        "500000000",
+    ],
+    valid_isas=(constants.riscv_tag,),
+    valid_variants=(constants.opt_tag,),
+    valid_hosts=constants.supported_hosts,
+    length=constants.quick_tag,
+)
+
+gem5_verify_config(
+    name="wrong_path_tfence_desc_no_epoch_bump",
+    fixtures=(XTM_PROGRAM,),
+    verifiers=(
+        MatchGuestOutput(
+            re.compile(r"wrongpath-tfence-desc-ok"),
+            match_stderr=False,
+            match_stdout=True,
+        ),
+        MatchExitOutput(
+            re.compile(
+                r"Exiting @ tick [0-9]+ because "
+                r"exiting with last active thread context"
+            ),
+            match_stderr=False,
+            match_stdout=True,
+        ),
+        lpu_o3_stat("xtmIssued", "0"),
+        lpu_o3_stat("xtmAccepted", "0"),
+        lpu_o3_stat("xtmRetries", "0"),
+    ),
+    config=CONFIG_PATH,
+    config_args=[
+        "--binary",
+        XTM_PROGRAM_PATH,
+        "--binary-args",
+        "wrongpath-tfence-desc",
+        "--max-tick",
+        "500000000",
+    ],
+    valid_isas=(constants.riscv_tag,),
+    valid_variants=(constants.opt_tag,),
+    valid_hosts=constants.supported_hosts,
+    length=constants.quick_tag,
+)
+
+gem5_verify_config(
+    name="accepted_talloc_survives_younger_squash",
+    fixtures=(XTM_PROGRAM,),
+    verifiers=(
+        MatchGuestOutput(
+            re.compile(r"accepted-talloc-younger-squash-ok"),
+            match_stderr=False,
+            match_stdout=True,
+        ),
+        MatchExitOutput(
+            re.compile(
+                r"Exiting @ tick [0-9]+ because "
+                r"exiting with last active thread context"
+            ),
+            match_stderr=False,
+            match_stdout=True,
+        ),
+        lpu_o3_stat("xtmIssued", "1"),
+        lpu_o3_stat("xtmAccepted", "1"),
+        lpu_o3_stat("xtmRetries", "0"),
+    ),
+    config=CONFIG_PATH,
+    config_args=[
+        "--binary",
+        XTM_PROGRAM_PATH,
+        "--binary-args",
+        "accepted-talloc-younger-squash",
+        "--max-tick",
+        "500000000",
+    ],
+    valid_isas=(constants.riscv_tag,),
+    valid_variants=(constants.opt_tag,),
+    valid_hosts=constants.supported_hosts,
+    length=constants.quick_tag,
+)
+
+gem5_verify_config(
+    name="accepted_tfence_desc_survives_younger_squash",
+    fixtures=(XTM_PROGRAM,),
+    verifiers=(
+        MatchGuestOutput(
+            re.compile(r"accepted-tfence-younger-squash-ok"),
+            match_stderr=False,
+            match_stdout=True,
+        ),
+        MatchExitOutput(
+            re.compile(
+                r"Exiting @ tick [0-9]+ because "
+                r"exiting with last active thread context"
+            ),
+            match_stderr=False,
+            match_stdout=True,
+        ),
+        lpu_o3_stat("xtmIssued", "1"),
+        lpu_o3_stat("xtmAccepted", "1"),
+        lpu_o3_stat("xtmRetries", "0"),
+    ),
+    config=CONFIG_PATH,
+    config_args=[
+        "--binary",
+        XTM_PROGRAM_PATH,
+        "--binary-args",
+        "accepted-younger-squash",
         "--max-tick",
         "500000000",
     ],

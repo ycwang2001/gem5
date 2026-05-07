@@ -1,5 +1,6 @@
 #include "lpu/o3/LpuO3Bridge.hh"
 
+#include <functional>
 #include <string>
 
 #include "arch/riscv/faults.hh"
@@ -65,17 +66,127 @@ LpuO3Bridge::LpuO3Bridge(LPUTile &owner) : owner(owner)
 {
 }
 
+std::size_t
+LpuO3Bridge::RobKeyHash::operator()(const RobKey &key) const
+{
+    const auto tid_hash = std::hash<ThreadID>{}(key.tid);
+    const auto seq_hash = std::hash<InstSeqNum>{}(key.seqNum);
+
+    return tid_hash ^ (seq_hash + 0x9e3779b9 + (tid_hash << 6) +
+                       (tid_hash >> 2));
+}
+
+LpuO3Bridge::XtmAttemptRecord &
+LpuO3Bridge::recordAttempt(const XtmO3Command &cmd)
+{
+    const RobKey key{cmd.tid, cmd.seqNum};
+    auto [it, inserted] = attempts.emplace(key, XtmAttemptRecord{});
+
+    if (inserted) {
+        it->second.opcode = cmd.opcode;
+        it->second.firstTick = curTick();
+    }
+
+    it->second.attempts++;
+    it->second.lastTick = curTick();
+    return it->second;
+}
+
+void
+LpuO3Bridge::recordRetry(
+    const XtmO3Command &cmd, XtmCommitStallReason stall_reason)
+{
+    auto &record = recordAttempt(cmd);
+
+    if (record.firstReason == XtmCommitStallReason::None) {
+        record.firstReason = stall_reason;
+    }
+    record.lastReason = stall_reason;
+    DPRINTF(LpuO3,
+            "XTM retry record [tid:%u] [sn:%llu] attempts=%llu reason=%u\n",
+            cmd.tid, cmd.seqNum, record.attempts,
+            static_cast<unsigned>(stall_reason));
+}
+
+void
+LpuO3Bridge::recordAccepted(
+    const XtmO3Command &cmd, const XtmO3Response &resp)
+{
+    auto &record = recordAttempt(cmd);
+    record.accepted = true;
+    acceptedResponses[{cmd.tid, cmd.seqNum}] = resp;
+}
+
+void
+LpuO3Bridge::eraseRobKey(ThreadID tid, InstSeqNum seq_num)
+{
+    const RobKey key{tid, seq_num};
+    attempts.erase(key);
+    acceptedResponses.erase(key);
+}
+
+void
+LpuO3Bridge::squashYoungerThan(ThreadID tid, InstSeqNum seq_num)
+{
+    for (auto it = attempts.begin(); it != attempts.end();) {
+        const auto key = it->first;
+
+        if (key.tid == tid && key.seqNum > seq_num) {
+            const bool accepted = it->second.accepted ||
+                acceptedResponses.find(key) != acceptedResponses.end();
+
+            if (accepted) {
+                DPRINTF(LpuO3,
+                        "XTM post-accept younger squash drops local cache "
+                        "[tid:%u] [sn:%llu]\n",
+                        key.tid, key.seqNum);
+                acceptedResponses.erase(key);
+            } else {
+                ++owner.stats.o3.preAcceptSquash;
+                DPRINTF(LpuO3,
+                        "XTM pre-accept squash drops attempt "
+                        "[tid:%u] [sn:%llu]\n",
+                        key.tid, key.seqNum);
+            }
+            it = attempts.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+void
+LpuO3Bridge::notifyDynInstExecuted(ThreadID tid, InstSeqNum seq_num)
+{
+    DPRINTF(LpuO3,
+            "XTM dyninst executed, clearing bridge-local metadata "
+            "[tid:%u] [sn:%llu]\n",
+            tid, seq_num);
+    eraseRobKey(tid, seq_num);
+}
+
 XtmO3Response
 LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
 {
     ++owner.stats.o3.xtmIssued;
 
+    const RobKey key{cmd.tid, cmd.seqNum};
+    if (auto cached = acceptedResponses.find(key);
+        cached != acceptedResponses.end()) {
+        DPRINTF(LpuO3,
+                "XTM reusing accepted response [tid:%u] [sn:%llu]\n",
+                cmd.tid, cmd.seqNum);
+        return cached->second;
+    }
+
     if (!cmd.reservedFieldsValid) {
         DPRINTF(LpuO3,
                 "XTM sync fault for reserved fields [tid:%u] [sn:%llu]\n",
                 cmd.tid, cmd.seqNum);
-        return syncFault(
+        auto response = syncFault(
             cmd, "XTM instruction has nonzero reserved register field");
+        eraseRobKey(cmd.tid, cmd.seqNum);
+        return response;
     }
 
     switch (cmd.opcode) {
@@ -85,7 +196,11 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
                 "XTM talloc shell completed with zero taddr "
                 "[tid:%u] [sn:%llu]\n",
                 cmd.tid, cmd.seqNum);
-        return completed(0, true);
+        {
+            auto response = completed(0, true);
+            recordAccepted(cmd, response);
+            return response;
+        }
 
       case XtmOpcode::TfenceDesc:
         ++owner.stats.o3.xtmAccepted;
@@ -93,7 +208,11 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
                 "XTM tfence.desc shell accepted "
                 "[tid:%u] [sn:%llu]\n",
                 cmd.tid, cmd.seqNum);
-        return completed();
+        {
+            auto response = completed();
+            recordAccepted(cmd, response);
+            return response;
+        }
 
       case XtmOpcode::Twait:
         ++owner.stats.o3.xtmRetries;
@@ -102,6 +221,7 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
                 "XTM twait shell retry until token state exists "
                 "[tid:%u] [sn:%llu]\n",
                 cmd.tid, cmd.seqNum);
+        recordRetry(cmd, XtmCommitStallReason::TokenBusy);
         return retryLater(XtmCommitStallReason::TokenBusy);
 
       case XtmOpcode::Tdma:
@@ -114,10 +234,12 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
         DPRINTF(LpuO3,
                 "XTM PR1 scaffold rejects unsupported op [tid:%u] [sn:%llu]\n",
                 cmd.tid, cmd.seqNum);
+        eraseRobKey(cmd.tid, cmd.seqNum);
         return syncFault(
             cmd, "XTM PR1 scaffold requires downstream PR2+ LPU modules");
     }
 
+    eraseRobKey(cmd.tid, cmd.seqNum);
     return syncFault(cmd, "unknown XTM opcode");
 }
 

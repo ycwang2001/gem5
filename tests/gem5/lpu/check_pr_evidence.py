@@ -176,6 +176,29 @@ TEST_ASSERT_RE = re.compile(
 )
 
 
+def function_call_block(text: str, func_name: str, name: str) -> Optional[str]:
+    marker = f'name="{name}"'
+    marker_index = text.find(marker)
+    if marker_index == -1:
+        return None
+
+    call_start = text.rfind(f"{func_name}(", 0, marker_index)
+    if call_start == -1:
+        return None
+
+    depth = 0
+    for index in range(call_start, len(text)):
+        char = text[index]
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return text[call_start:index + 1]
+
+    return None
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Validate static evidence for the LPUTile PR0/PR1 shell."
@@ -928,6 +951,116 @@ def validate_pr1_xtm_bridge(repo_root: Path, failures) -> None:
                     "pr1-evidence",
                     "tests/gem5/lpu/test_pr1.py",
                     f"missing PR1 static coverage marker {marker}",
+                )
+        runtime_scenarios = (
+            (
+                "wrong_path_tmma_launch_no_token",
+                "wrongpath-tmma-launch",
+                "wrongpath-tmma-launch-ok",
+                {"xtmIssued": "0", "xtmAccepted": "0", "xtmRetries": "0"},
+            ),
+            (
+                "wrong_path_tdma_no_queue_entry",
+                "wrongpath-tdma",
+                "wrongpath-tdma-ok",
+                {"xtmIssued": "0", "xtmAccepted": "0", "xtmRetries": "0"},
+            ),
+            (
+                "wrong_path_tfree_no_release",
+                "wrongpath-tfree",
+                "wrongpath-tfree-ok",
+                {"xtmIssued": "0", "xtmAccepted": "0", "xtmRetries": "0"},
+            ),
+            (
+                "wrong_path_tfence_desc_no_epoch_bump",
+                "wrongpath-tfence-desc",
+                "wrongpath-tfence-desc-ok",
+                {"xtmIssued": "0", "xtmAccepted": "0", "xtmRetries": "0"},
+            ),
+            (
+                "accepted_tfence_desc_survives_younger_squash",
+                "accepted-younger-squash",
+                "accepted-tfence-younger-squash-ok",
+                {"xtmIssued": "1", "xtmAccepted": "1", "xtmRetries": "0"},
+            ),
+            (
+                "accepted_talloc_survives_younger_squash",
+                "accepted-talloc-younger-squash",
+                "accepted-talloc-younger-squash-ok",
+                {"xtmIssued": "1", "xtmAccepted": "1", "xtmRetries": "0"},
+            ),
+            (
+                "lpu_pr1_retrylater_idempotent",
+                "retry",
+                "before-twait",
+                {"xtmIssued": "[1-9][0-9]*", "xtmAccepted": "0",
+                 "xtmRetries": "[1-9][0-9]*"},
+            ),
+        )
+        for scenario, mode, output, stats in runtime_scenarios:
+            block = function_call_block(text, "gem5_verify_config", scenario)
+            if block is None:
+                add_failure(
+                    failures,
+                    "pr1-evidence",
+                    "tests/gem5/lpu/test_pr1.py",
+                    f"missing required PR1 runtime scenario {scenario}",
+                )
+                continue
+            for marker in (mode, output, "--binary-args", "--max-tick"):
+                if marker not in block:
+                    add_failure(
+                        failures,
+                        "pr1-evidence",
+                        "tests/gem5/lpu/test_pr1.py",
+                        f"{scenario} missing runtime marker {marker}",
+                    )
+            for stat, value in stats.items():
+                stat_marker = f'lpu_o3_stat("{stat}", "{value}")'
+                if stat_marker not in block:
+                    add_failure(
+                        failures,
+                        "pr1-evidence",
+                        "tests/gem5/lpu/test_pr1.py",
+                        f"{scenario} missing stat expectation {stat_marker}",
+                    )
+
+        if "_run_expected_syncfault_panic" not in text:
+            add_failure(
+                failures,
+                "pr1-evidence",
+                "tests/gem5/lpu/test_pr1.py",
+                "missing PR1 syncfault custom verifier",
+            )
+
+    if paths["src/lpu/o3/LpuO3Bridge.hh"]:
+        text = read_text(paths["src/lpu/o3/LpuO3Bridge.hh"])
+        for marker in ("squashYoungerThan", "notifyDynInstExecuted",
+                       "XtmAttemptRecord", "acceptedResponses"):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr1-evidence",
+                    "src/lpu/o3/LpuO3Bridge.hh",
+                    f"missing PR1 bridge state/hook marker {marker}",
+                )
+
+    if paths["src/lpu/o3/LpuO3Bridge.cc"]:
+        text = read_text(paths["src/lpu/o3/LpuO3Bridge.cc"])
+        for marker in ("LpuO3Bridge::squashYoungerThan",
+                       "LpuO3Bridge::notifyDynInstExecuted",
+                       "recordAttempt",
+                       "recordRetry",
+                       "recordAccepted",
+                       "eraseRobKey",
+                       "preAcceptSquash",
+                       "acceptedResponses"):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr1-evidence",
+                    "src/lpu/o3/LpuO3Bridge.cc",
+                    f"missing PR1 bridge implementation marker {marker}",
                 )
 
 

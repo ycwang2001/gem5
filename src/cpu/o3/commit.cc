@@ -560,6 +560,10 @@ Commit::squashAll(ThreadID tid)
     rob->squash(squashed_inst, tid);
     changedROBNumEntries[tid] = true;
 
+    if (cpu->lpu) {
+        cpu->lpu->squashXtmYoungerThan(tid, squashed_inst);
+    }
+
     // Send back the sequence number of the squashed instruction.
     toIEW->commitInfo[tid].doneSeqNum = squashed_inst;
 
@@ -862,6 +866,10 @@ Commit::commit()
 
             rob->squash(squashed_inst, tid);
             changedROBNumEntries[tid] = true;
+
+            if (cpu->lpu) {
+                cpu->lpu->squashXtmYoungerThan(tid, squashed_inst);
+            }
 
             toIEW->commitInfo[tid].doneSeqNum = squashed_inst;
 
@@ -1212,6 +1220,10 @@ Commit::commitHead(const DynInstPtr &head_inst, unsigned inst_num)
                 }
                 head_inst->setExecuted();
                 iewStage->completeDirectNonSpec(head_inst, true);
+                if (cpu->lpu) {
+                    cpu->lpu->notifyXtmDynInstExecuted(
+                        tid, head_inst->seqNum);
+                }
                 DPRINTF(Commit,
                         "[tid:%i] [sn:%llu] XTM ROB-head completed.\n",
                         tid, head_inst->seqNum);
@@ -1223,6 +1235,10 @@ Commit::commitHead(const DynInstPtr &head_inst, unsigned inst_num)
                     xtmIllegalFault(*xtm_inst, "XTM synchronous fault");
                 head_inst->setExecuted();
                 iewStage->completeDirectNonSpec(head_inst, false);
+                if (cpu->lpu) {
+                    cpu->lpu->notifyXtmDynInstExecuted(
+                        tid, head_inst->seqNum);
+                }
                 DPRINTF(Commit,
                         "[tid:%i] [sn:%llu] XTM ROB-head sync fault.\n",
                         tid, head_inst->seqNum);
