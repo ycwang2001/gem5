@@ -1,0 +1,30 @@
+// -*- mode:c++ -*-
+
+def format Xtm(src_regs, writes_rd, vector_like=False) {{
+    opcode = {
+        "tdma": "Tdma",
+        "tcp": "Tcp",
+        "tmma_launch": "TmmaLaunch",
+        "tld": "Tld",
+        "tst": "Tst",
+        "talloc": "Talloc",
+        "tfree": "Tfree",
+        "tquery": "Tquery",
+        "twait": "Twait",
+        "tfence_desc": "TfenceDesc",
+    }[name]
+    mnemonic = {
+        "tmma_launch": "tmma.launch",
+        "tfence_desc": "tfence.desc",
+    }.get(name, name)
+    decode_block = '''
+    return new XtmInst(
+        machInst, gem5::lpu::XtmOpcode::%s, "%s", %d, %s, %s);
+    ''' % (
+        opcode,
+        mnemonic,
+        src_regs,
+        "true" if writes_rd else "false",
+        "true" if vector_like else "false",
+    )
+}};

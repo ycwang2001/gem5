@@ -322,6 +322,9 @@ class InstructionQueue
     /** Schedules a single specific non-speculative instruction. */
     void scheduleNonSpec(const InstSeqNum &inst);
 
+    /** Drops a still-pending non-speculative instruction from the retry map. */
+    void discardNonSpec(const InstSeqNum &inst);
+
     /**
      * Commits all instructions up to and including the given sequence number,
      * for a specific thread.
@@ -330,6 +333,9 @@ class InstructionQueue
 
     /** Wakes all dependents of a completed instruction. */
     int wakeDependents(const DynInstPtr &completed_inst);
+
+    /** Clears destination-producer bookkeeping for a direct-fault path. */
+    void clearProducerState(const DynInstPtr &inst);
 
     /** Adds a ready memory instruction to the ready list. */
     void addReadyMemInst(const DynInstPtr &ready_inst);

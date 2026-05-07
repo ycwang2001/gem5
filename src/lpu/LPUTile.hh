@@ -2,10 +2,12 @@
 #define __LPU_LPU_TILE_HH__
 
 #include <cstdint>
+#include <memory>
 #include <string>
 
 #include "base/addr_range.hh"
 #include "base/statistics.hh"
+#include "lpu/Xtm.hh"
 #include "mem/port.hh"
 #include "params/LPUTile.hh"
 #include "sim/clocked_object.hh"
@@ -18,12 +20,15 @@ class System;
 namespace lpu
 {
 
+class LpuO3Bridge;
+
 class LPUTile : public ClockedObject
 {
   public:
     PARAMS(LPUTile);
 
     explicit LPUTile(const Params &p);
+    ~LPUTile() override;
 
     void init() override;
     void startup() override;
@@ -36,8 +41,11 @@ class LPUTile : public ClockedObject
     void drainResume() override;
     void serialize(CheckpointOut &cp) const override;
     void unserialize(CheckpointIn &cp) override;
+    XtmO3Response tryExecuteAtRobHead(const XtmO3Command &cmd);
 
   private:
+    friend class LpuO3Bridge;
+
     class CpuSidePort : public ResponsePort
     {
       public:
@@ -142,6 +150,7 @@ class LPUTile : public ClockedObject
     CpuSidePort cpuSidePort;
     GmemPort gmemPort;
     EventFunctionWrapper tickEvent;
+    std::unique_ptr<LpuO3Bridge> o3Bridge;
 
     Addr smemBase;
     uint64_t smemSize;

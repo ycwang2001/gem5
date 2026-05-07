@@ -15,6 +15,7 @@ def default_binary():
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--binary", default=default_binary())
+parser.add_argument("--binary-args", nargs="*", default=[])
 parser.add_argument("--max-tick", type=int, default=1000000)
 parser.add_argument("--instantiate-only", action="store_true")
 parser.add_argument("--smem-base", default="0x40000000")
@@ -43,6 +44,7 @@ system.mem_ctrl.port = system.membus.mem_side_ports
 system.lpu = LPUTile(smem_base=args.smem_base)
 system.lpu.cpu_side = system.membus.mem_side_ports
 system.lpu.gmem = system.membus.cpu_side_ports
+system.cpu.lpu = system.lpu
 
 system.system_port = system.membus.cpu_side_ports
 
@@ -50,7 +52,7 @@ binary = os.path.abspath(args.binary)
 system.workload = SEWorkload.init_compatible(binary)
 
 process = Process()
-process.cmd = [binary]
+process.cmd = [binary] + list(args.binary_args)
 system.cpu.workload = process
 system.cpu.createThreads()
 

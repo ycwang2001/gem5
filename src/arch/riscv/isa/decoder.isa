@@ -1333,6 +1333,35 @@ decode QUADRANT default Unknown::unknown() {
             }
         }
 
+        0x02: decode FUNCT3 {
+            0x0: decode FUNCT7 {
+                0x00: Xtm::talloc(
+                    src_regs=1, writes_rd=True);
+                0x01: Xtm::tfree(
+                    src_regs=1, writes_rd=False);
+                0x02: Xtm::tfence_desc(
+                    src_regs=0, writes_rd=False);
+                0x18: Xtm::tquery(
+                    src_regs=1, writes_rd=True);
+                0x19: Xtm::twait(
+                    src_regs=1, writes_rd=False);
+            }
+            0x1: decode FUNCT7 {
+                0x08: Xtm::tdma(
+                    src_regs=1, writes_rd=True);
+                0x09: Xtm::tcp(
+                    src_regs=1, writes_rd=True);
+                0x0a: Xtm::tmma_launch(
+                    src_regs=1, writes_rd=True);
+            }
+            0x2: decode FUNCT7 {
+                0x10: Xtm::tld(
+                    src_regs=2, writes_rd=True, vector_like=True);
+                0x11: Xtm::tst(
+                    src_regs=2, writes_rd=True, vector_like=True);
+            }
+        }
+
         0x03: decode FUNCT3 {
             format FenceOp {
                 0x0: fence({{

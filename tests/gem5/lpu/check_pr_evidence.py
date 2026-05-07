@@ -78,12 +78,28 @@ PLAN_PR0_FILE_MARKERS = (
     "No functional claims yet",
 )
 
-ALLOWED_PR0_FILES = {
+ALLOWED_LPU_SOURCE_FILES = {
     "SConscript",
     "LPUTile.py",
     "LPUTile.hh",
     "LPUTile.cc",
+    "Xtm.hh",
+    "LpuO3Bridge.hh",
+    "LpuO3Bridge.cc",
 }
+
+XTM_MNEMONICS = (
+    "tdma",
+    "tcp",
+    "tmma.launch",
+    "tld",
+    "tst",
+    "talloc",
+    "tfree",
+    "tquery",
+    "twait",
+    "tfence.desc",
+)
 
 FUNCTIONAL_MODULE_MARKERS = {
     "CompletionTable": ("token", "state"),
@@ -162,7 +178,7 @@ TEST_ASSERT_RE = re.compile(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Validate PR0 static evidence for the LPUTile shell."
+        description="Validate static evidence for the LPUTile PR0/PR1 shell."
     )
     parser.add_argument(
         "--repo-root",
@@ -534,7 +550,7 @@ def validate_no_non_pr0_claims(repo_root: Path, failures) -> None:
 
         text = read_text(path)
 
-        if path.name not in ALLOWED_PR0_FILES:
+        if path.name not in ALLOWED_LPU_SOURCE_FILES:
             required_topics = set()
             for marker, topics in FUNCTIONAL_MODULE_MARKERS.items():
                 if marker in text:
@@ -569,6 +585,352 @@ def validate_no_non_pr0_claims(repo_root: Path, failures) -> None:
                 )
 
 
+def require_text(
+    failures,
+    path: Path,
+    pattern: str,
+    detail: str,
+    code: str = "pr1-evidence",
+    flags: int = 0,
+) -> None:
+    text = read_text(path)
+    if not re.search(pattern, text, flags):
+        add_failure(failures, code, relative_to(path.parents[3], path), detail)
+
+
+def validate_xtm_docs(repo_root: Path, failures) -> None:
+    doc_root = repo_root.parent / "docs"
+    bridge_spec = doc_root / "impl" / "specs" / "01_o3_xtm_bridge_spec.md"
+    isa_spec = doc_root / "isa" / "xtm" / "xtm_matrix_extension_spec_v1_2.md"
+    summary = doc_root / "impl" / "lpu_module_spec_authoring_summary.md"
+
+    if not bridge_spec.is_file():
+        return
+
+    bridge_text = read_text(bridge_spec)
+    rel_bridge = relative_to(repo_root.parent, bridge_spec)
+    if "custom-0" not in bridge_text or "opcode[6:0] = 0b0001011" not in bridge_text:
+        add_failure(
+            failures,
+            "xtm-encoding-spec",
+            rel_bridge,
+            "missing authoritative custom-0 XTM encoding allocation",
+        )
+    for mnemonic in XTM_MNEMONICS:
+        if f"`{mnemonic}" not in bridge_text:
+            add_failure(
+                failures,
+                "xtm-encoding-spec",
+                rel_bridge,
+                f"missing XTM encoding row for {mnemonic}",
+            )
+
+    if isa_spec.is_file() and "01_o3_xtm_bridge_spec.md" not in read_text(isa_spec):
+        add_failure(
+            failures,
+            "xtm-encoding-spec",
+            relative_to(repo_root.parent, isa_spec),
+            "ISA spec does not cross-reference the authoritative encoding table",
+        )
+
+    if summary.is_file() and "XTM encoding authority repair" not in read_text(summary):
+        add_failure(
+            failures,
+            "xtm-encoding-spec",
+            relative_to(repo_root.parent, summary),
+            "delivery summary does not record the encoding authority repair",
+        )
+
+
+def validate_pr1_xtm_bridge(repo_root: Path, failures) -> None:
+    required = (
+        "src/lpu/Xtm.hh",
+        "src/lpu/o3/LpuO3Bridge.hh",
+        "src/lpu/o3/LpuO3Bridge.cc",
+        "src/arch/riscv/insts/xtm.hh",
+        "src/arch/riscv/insts/xtm.cc",
+        "src/arch/riscv/isa/formats/xtm.isa",
+        "src/cpu/o3/BaseO3CPU.py",
+        "src/cpu/o3/cpu.hh",
+        "src/cpu/o3/cpu.cc",
+        "src/cpu/o3/commit.cc",
+        "src/cpu/o3/iew.hh",
+        "src/cpu/o3/iew.cc",
+        "src/cpu/o3/inst_queue.hh",
+        "src/cpu/o3/inst_queue.cc",
+    )
+    paths = {rel: require_file(repo_root, failures, rel) for rel in required}
+
+    decoder = repo_root / "src" / "arch" / "riscv" / "isa" / "decoder.isa"
+    formats = repo_root / "src" / "arch" / "riscv" / "isa" / "formats" / "formats.isa"
+    includes = repo_root / "src" / "arch" / "riscv" / "isa" / "includes.isa"
+    sconscript = repo_root / "src" / "arch" / "riscv" / "insts" / "SConscript"
+    config_path = repo_root / "configs" / "lpu" / "o3_lpu_system.py"
+    lpu_sconscript = repo_root / "src" / "lpu" / "SConscript"
+    smoke_input = repo_root / "tests" / "gem5" / "lpu" / "input" / "xtm_custom0_smoke.S"
+    pr1_test = repo_root / "tests" / "gem5" / "lpu" / "test_pr1.py"
+    pr1_prog_make = repo_root / "tests" / "test-progs" / "lpu-xtm-pr1" / "Makefile"
+    pr1_prog_src = repo_root / "tests" / "test-progs" / "lpu-xtm-pr1" / "src" / "lpu-xtm-pr1.c"
+
+    for path in (decoder, formats, includes, sconscript, config_path,
+                 lpu_sconscript, smoke_input, pr1_test,
+                 pr1_prog_make, pr1_prog_src):
+        if not path.is_file():
+            add_failure(
+                failures,
+                "missing-file",
+                relative_to(repo_root, path),
+                "required PR1 integration file missing",
+            )
+
+    if paths["src/lpu/Xtm.hh"]:
+        text = read_text(paths["src/lpu/Xtm.hh"])
+        for marker in ("XtmO3Result", "Completed", "RetryLater", "SyncFault"):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr1-evidence",
+                    "src/lpu/Xtm.hh",
+                    f"missing {marker} in XTM O3 response contract",
+                )
+
+    if paths["src/arch/riscv/insts/xtm.cc"]:
+        text = read_text(paths["src/arch/riscv/insts/xtm.cc"])
+        for marker in ("IsNonSpeculative", "IsUnverifiable", "IllegalInstFault"):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr1-evidence",
+                    "src/arch/riscv/insts/xtm.cc",
+                    f"missing XTM StaticInst marker {marker}",
+                )
+        if "reservedFieldsValid" not in text:
+            add_failure(
+                failures,
+                "pr1-evidence",
+                "src/arch/riscv/insts/xtm.cc",
+                "missing reserved-register encoding validation",
+            )
+
+    if decoder.is_file():
+        text = read_text(decoder)
+        if not re.search(r"0x02:\s+decode\s+FUNCT3", text):
+            add_failure(
+                failures,
+                "pr1-evidence",
+                "src/arch/riscv/isa/decoder.isa",
+                "missing custom-0 OPCODE5 decode block",
+            )
+        for mnemonic in XTM_MNEMONICS:
+            if mnemonic.replace(".", "_") not in text and f'mnemonic="{mnemonic}"' not in text:
+                add_failure(
+                    failures,
+                    "pr1-evidence",
+                    "src/arch/riscv/isa/decoder.isa",
+                    f"missing decoder wiring for {mnemonic}",
+                )
+
+    if formats.is_file() and '##include "xtm.isa"' not in read_text(formats):
+        add_failure(
+            failures,
+            "pr1-evidence",
+            "src/arch/riscv/isa/formats/formats.isa",
+            "missing xtm.isa include",
+        )
+
+    if includes.is_file() and "arch/riscv/insts/xtm.hh" not in read_text(includes):
+        add_failure(
+            failures,
+            "pr1-evidence",
+            "src/arch/riscv/isa/includes.isa",
+            "missing generated decoder include for XtmInst",
+        )
+
+    if sconscript.is_file() and "xtm.cc" not in read_text(sconscript):
+        add_failure(
+            failures,
+            "pr1-evidence",
+            "src/arch/riscv/insts/SConscript",
+            "missing xtm.cc source registration",
+        )
+
+    if lpu_sconscript.is_file() and "o3/LpuO3Bridge.cc" not in read_text(lpu_sconscript):
+        add_failure(
+            failures,
+            "pr1-evidence",
+            "src/lpu/SConscript",
+            "missing LpuO3Bridge.cc source registration",
+        )
+
+    if paths["src/lpu/Xtm.hh"] and require_file(repo_root, failures, "src/lpu/LPUTile.hh"):
+        lpu_hh = read_text(repo_root / "src" / "lpu" / "LPUTile.hh")
+        for marker in ("tryExecuteAtRobHead", "std::unique_ptr<LpuO3Bridge>", "friend class LpuO3Bridge"):
+            if marker not in lpu_hh:
+                add_failure(
+                    failures,
+                    "pr1-evidence",
+                    "src/lpu/LPUTile.hh",
+                    f"missing LPUTile bridge ownership marker {marker}",
+                )
+
+    lpu_cc = repo_root / "src" / "lpu" / "LPUTile.cc"
+    if lpu_cc.is_file():
+        text = read_text(lpu_cc)
+        for marker in ("tryExecuteAtRobHead", "o3Bridge(std::make_unique<LpuO3Bridge>(*this))",
+                       "return o3Bridge->tryExecuteAtRobHead(cmd);"):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr1-evidence",
+                    "src/lpu/LPUTile.cc",
+                    f"missing LPUTile bridge response marker {marker}",
+                )
+
+    bridge_hh = paths["src/lpu/o3/LpuO3Bridge.hh"]
+    if bridge_hh:
+        text = read_text(bridge_hh)
+        for marker in ("class LpuO3Bridge", "XtmO3Response tryExecuteAtRobHead"):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr1-evidence",
+                    "src/lpu/o3/LpuO3Bridge.hh",
+                    f"missing bridge interface marker {marker}",
+                )
+
+    bridge_cc = paths["src/lpu/o3/LpuO3Bridge.cc"]
+    if bridge_cc:
+        text = read_text(bridge_cc)
+        for marker in ("owner.stats.o3.xtmIssued", "XtmOpcode::Twait",
+                       "XtmO3Result::RetryLater", "XtmO3Result::Completed",
+                       "XtmO3Result::SyncFault"):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr1-evidence",
+                    "src/lpu/o3/LpuO3Bridge.cc",
+                    f"missing bridge shell behavior marker {marker}",
+                )
+
+    base_o3 = paths["src/cpu/o3/BaseO3CPU.py"]
+    if base_o3 and "Param.LPUTile" not in read_text(base_o3):
+        add_failure(
+            failures,
+            "pr1-evidence",
+            "src/cpu/o3/BaseO3CPU.py",
+            "missing typed O3 CPU LPU parameter",
+        )
+
+    commit = paths["src/cpu/o3/commit.cc"]
+    if commit:
+        text = read_text(commit)
+        for marker in (
+            "dynamic_cast<const RiscvISA::XtmInst",
+            "tryExecuteAtRobHead",
+            "completeDirectNonSpec",
+            "XtmO3Result::RetryLater",
+            "XtmO3Result::Completed",
+            "XtmO3Result::SyncFault",
+            "setRegOperand",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr1-evidence",
+                    "src/cpu/o3/commit.cc",
+                    f"missing O3 XTM bridge marker {marker}",
+                )
+        xtm_block = re.search(
+            r"dynamic_cast<const RiscvISA::XtmInst.*?\}\s*else\s*\{",
+            text,
+            re.DOTALL,
+        )
+        if not xtm_block or "nonSpecSeqNum" in xtm_block.group(0):
+            add_failure(
+                failures,
+                "pr1-evidence",
+                "src/cpu/o3/commit.cc",
+                "XTM path must not route through generic IEW nonSpecSeqNum",
+            )
+
+    if paths["src/cpu/o3/iew.hh"] and "completeDirectNonSpec" not in read_text(paths["src/cpu/o3/iew.hh"]):
+        add_failure(
+            failures,
+            "pr1-evidence",
+            "src/cpu/o3/iew.hh",
+            "missing direct non-spec completion helper declaration",
+        )
+
+    if paths["src/cpu/o3/iew.cc"]:
+        text = read_text(paths["src/cpu/o3/iew.cc"])
+        for marker in ("completeDirectNonSpec", "discardNonSpec", "inst->clearInIQ()",
+                       "instQueue.wakeDependents(inst)", "scoreboard->setReg"):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr1-evidence",
+                    "src/cpu/o3/iew.cc",
+                    f"missing direct non-spec completion marker {marker}",
+                )
+
+    if paths["src/cpu/o3/inst_queue.hh"] and "discardNonSpec" not in read_text(paths["src/cpu/o3/inst_queue.hh"]):
+        add_failure(
+            failures,
+            "pr1-evidence",
+            "src/cpu/o3/inst_queue.hh",
+            "missing non-spec discard helper declaration",
+        )
+
+    if paths["src/cpu/o3/inst_queue.cc"]:
+        text = read_text(paths["src/cpu/o3/inst_queue.cc"])
+        for marker in ("InstructionQueue::discardNonSpec", "nonSpecInsts.find(inst)",
+                       "nonSpecInsts.erase(inst_it)"):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr1-evidence",
+                    "src/cpu/o3/inst_queue.cc",
+                    f"missing non-spec discard helper marker {marker}",
+                )
+
+    if config_path.is_file() and "system.cpu.lpu = system.lpu" not in read_text(config_path):
+        add_failure(
+            failures,
+            "pr1-evidence",
+            "configs/lpu/o3_lpu_system.py",
+            "PR0/PR1 smoke config does not wire CPU to LPUTile",
+        )
+    if config_path.is_file() and "--binary-args" not in read_text(config_path):
+        add_failure(
+            failures,
+            "pr1-evidence",
+            "configs/lpu/o3_lpu_system.py",
+            "PR1 smoke config does not pass through guest binary arguments",
+        )
+
+    if smoke_input.is_file():
+        smoke_text = read_text(smoke_input)
+        if smoke_text.count(".insn r 0x0b") < len(XTM_MNEMONICS):
+            add_failure(
+                failures,
+                "pr1-evidence",
+                "tests/gem5/lpu/input/xtm_custom0_smoke.S",
+                "missing one or more custom-0 .insn smoke encodings",
+            )
+
+    if pr1_test.is_file():
+        text = read_text(pr1_test)
+        for marker in ("wrongpath", "dependent", "retry", "syncfault",
+                       "xtmAccepted", "xtmRetries"):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr1-evidence",
+                    "tests/gem5/lpu/test_pr1.py",
+                    f"missing PR1 behavioral coverage marker {marker}",
+                )
+
+
 def main() -> int:
     args = parse_args()
     repo_root = args.repo_root.resolve()
@@ -592,13 +954,15 @@ def main() -> int:
         if cc_path:
             validate_source(repo_root, failures, cc_path)
 
+        validate_xtm_docs(repo_root, failures)
+        validate_pr1_xtm_bridge(repo_root, failures)
         validate_no_non_pr0_claims(repo_root, failures)
     except OSError as exc:
-        print(f"PR0 evidence: ERROR\nERROR {exc}")
+        print(f"PR evidence: ERROR\nERROR {exc}")
         return 2
 
     if failures:
-        print("PR0 evidence: FAIL")
+        print("PR evidence: FAIL")
         for code, path, line, detail in sorted(failures):
             location = path
             if line:
@@ -606,7 +970,7 @@ def main() -> int:
             print(f"FAIL {code} {location} {detail}")
         return 1
 
-    print("PR0 evidence: PASS")
+    print("PR evidence: PASS")
     return 0
 
 

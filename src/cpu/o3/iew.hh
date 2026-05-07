@@ -172,6 +172,13 @@ class IEW
     /** Wakes all dependents of a completed instruction. */
     void wakeDependents(const DynInstPtr &inst);
 
+    /**
+     * Finalize a direct ROB-head non-speculative instruction that bypassed the
+     * normal IEW execute path. This removes any pending non-spec IQ state and,
+     * on successful completion, mirrors the usual wakeup/scoreboard updates.
+     */
+    void completeDirectNonSpec(const DynInstPtr &inst, bool wake_dependents);
+
     /** Tells memory dependence unit that a memory instruction needs to be
      * rescheduled. It will re-execute once replayMemInst() is called.
      */

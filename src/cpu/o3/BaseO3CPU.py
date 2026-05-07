@@ -51,6 +51,7 @@ from m5.objects.SMT import *
 from m5.params import *
 from m5.proxy import *
 from m5.SimObject import *
+from m5.objects.LPUTile import LPUTile
 
 
 class BaseO3CPU(BaseCPU):
@@ -71,6 +72,7 @@ class BaseO3CPU(BaseCPU):
         return True
 
     activity = Param.Unsigned(0, "Initial count")
+    lpu = Param.LPUTile(NULL, "LPU tile used by the XTM ROB-head bridge")
 
     cacheStorePorts = Param.Unsigned(
         200, "Cache Ports. Constrains stores only."

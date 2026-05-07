@@ -560,6 +560,39 @@ IEW::wakeDependents(const DynInstPtr& inst)
 }
 
 void
+IEW::completeDirectNonSpec(const DynInstPtr &inst, bool wake_dependents)
+{
+    assert(inst);
+
+    instQueue.discardNonSpec(inst->seqNum);
+    if (inst->isInIQ()) {
+        inst->clearInIQ();
+        updatedQueues = true;
+    }
+
+    if (wake_dependents && !inst->isSquashed() && inst->getFault() == NoFault) {
+        ThreadID tid = inst->threadNumber;
+        int dependents = instQueue.wakeDependents(inst);
+
+        for (int i = 0; i < inst->numDestRegs(); ++i) {
+            if (inst->renamedDestIdx(i)->getNumPinnedWritesToComplete() == 0) {
+                scoreboard->setReg(inst->renamedDestIdx(i));
+            }
+        }
+
+        if (dependents) {
+            iewStats.producerInst[tid]++;
+            iewStats.consumerInst[tid] += dependents;
+        }
+        iewStats.writebackCount[tid]++;
+    } else {
+        instQueue.clearProducerState(inst);
+    }
+
+    activityThisCycle();
+}
+
+void
 IEW::rescheduleMemInst(const DynInstPtr& inst)
 {
     instQueue.rescheduleMemInst(inst);

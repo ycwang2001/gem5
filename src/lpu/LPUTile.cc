@@ -4,6 +4,7 @@
 #include "debug/LpuDrain.hh"
 #include "debug/LpuSMEM.hh"
 #include "debug/LpuTrace.hh"
+#include "lpu/o3/LpuO3Bridge.hh"
 #include "mem/packet.hh"
 #include "sim/serialize.hh"
 #include "sim/system.hh"
@@ -148,6 +149,7 @@ LPUTile::LPUTile(const Params &p)
       cpuSidePort(name() + ".cpu_side", *this),
       gmemPort(name() + ".gmem"),
       tickEvent([this]{ processTick(); }, name() + ".tick"),
+      o3Bridge(std::make_unique<LpuO3Bridge>(*this)),
       smemBase(p.smem_base),
       smemSize(p.smem_size),
       tmemSize(p.tmem_size),
@@ -172,6 +174,8 @@ LPUTile::LPUTile(const Params &p)
     validateParams(p);
     gmemRequestorId = system->getRequestorId(this, gmemRequestorName);
 }
+
+LPUTile::~LPUTile() = default;
 
 void
 LPUTile::validateParams(const Params &p) const
@@ -257,6 +261,12 @@ AddrRangeList
 LPUTile::getSmemAddrRanges() const
 {
     return {RangeSize(smemBase, smemSize)};
+}
+
+XtmO3Response
+LPUTile::tryExecuteAtRobHead(const XtmO3Command &cmd)
+{
+    return o3Bridge->tryExecuteAtRobHead(cmd);
 }
 
 DrainState

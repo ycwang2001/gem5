@@ -45,6 +45,8 @@
 #include <set>
 #include <string>
 
+#include "arch/riscv/faults.hh"
+#include "arch/riscv/insts/xtm.hh"
 #include "base/compiler.hh"
 #include "base/loader/symtab.hh"
 #include "base/logging.hh"
@@ -62,6 +64,8 @@
 #include "debug/Drain.hh"
 #include "debug/ExecFaulting.hh"
 #include "debug/HtmCpu.hh"
+#include "lpu/LPUTile.hh"
+#include "lpu/Xtm.hh"
 #include "params/BaseO3CPU.hh"
 #include "sim/faults.hh"
 #include "sim/full_system.hh"
@@ -81,6 +85,45 @@ std::string Commit::CommitStats::statusStrings[ThreadStatusMax] = {
     "fetchTrapPending",
     "squashAfterPending",
 };
+
+namespace
+{
+
+lpu::XtmO3Command
+buildXtmCommand(const DynInstPtr &head_inst, const RiscvISA::XtmInst &xtm)
+{
+    lpu::XtmO3Command cmd;
+    cmd.tid = head_inst->threadNumber;
+    cmd.seqNum = head_inst->seqNum;
+    cmd.opcode = xtm.opcode();
+    cmd.rdArch = xtm.rdArch();
+    cmd.rawInst = xtm.rawMachInst().instBits;
+    cmd.pc = head_inst->pcState().instAddr();
+    cmd.contextId = head_inst->contextId();
+    cmd.reservedFieldsValid = xtm.reservedFieldsValid();
+
+    const StaticInst *static_inst = head_inst->staticInst.get();
+    if (xtm.xtmNumSrcRegs() > 0) {
+        cmd.rs1 = head_inst->getRegOperand(static_inst, 0);
+    }
+    if (xtm.xtmNumSrcRegs() > 1) {
+        cmd.rs2 = head_inst->getRegOperand(static_inst, 1);
+    }
+    if (xtm.xtmNumSrcRegs() > 2) {
+        cmd.rs3 = head_inst->getRegOperand(static_inst, 2);
+    }
+
+    return cmd;
+}
+
+Fault
+xtmIllegalFault(const RiscvISA::XtmInst &xtm, const std::string &reason)
+{
+    return std::make_shared<RiscvISA::IllegalInstFault>(
+        reason, xtm.rawMachInst());
+}
+
+} // namespace
 
 std::string Commit::CommitStats::statusDefinitions[ThreadStatusMax] = {
     "Number of cycles commit is running",
@@ -1138,6 +1181,54 @@ Commit::commitHead(const DynInstPtr &head_inst, unsigned inst_num)
             return false;
         }
 
+        const auto *xtm_inst =
+            dynamic_cast<const RiscvISA::XtmInst *>(
+                head_inst->staticInst.get());
+        if (xtm_inst) {
+            const StaticInst *static_inst = head_inst->staticInst.get();
+            lpu::XtmO3Response response;
+
+            if (cpu->lpu) {
+                response = cpu->lpu->tryExecuteAtRobHead(
+                    buildXtmCommand(head_inst, *xtm_inst));
+            } else {
+                response.result = lpu::XtmO3Result::SyncFault;
+                response.fault = xtmIllegalFault(
+                    *xtm_inst, "No LPU tile configured for XTM instruction");
+            }
+
+            switch (response.result) {
+              case lpu::XtmO3Result::RetryLater:
+                ++stats.commitNonSpecStalls;
+                DPRINTF(Commit,
+                        "[tid:%i] [sn:%llu] XTM ROB-head retry.\n",
+                        tid, head_inst->seqNum);
+                return false;
+
+              case lpu::XtmO3Result::Completed:
+                if (response.writesRd && xtm_inst->writesIntDest()) {
+                    head_inst->setRegOperand(
+                        static_inst, 0, response.rdValue);
+                }
+                head_inst->setExecuted();
+                iewStage->completeDirectNonSpec(head_inst, true);
+                DPRINTF(Commit,
+                        "[tid:%i] [sn:%llu] XTM ROB-head completed.\n",
+                        tid, head_inst->seqNum);
+                break;
+
+              case lpu::XtmO3Result::SyncFault:
+                head_inst->getFault() = response.fault != NoFault ?
+                    response.fault :
+                    xtmIllegalFault(*xtm_inst, "XTM synchronous fault");
+                head_inst->setExecuted();
+                iewStage->completeDirectNonSpec(head_inst, false);
+                DPRINTF(Commit,
+                        "[tid:%i] [sn:%llu] XTM ROB-head sync fault.\n",
+                        tid, head_inst->seqNum);
+                break;
+            }
+        } else {
         toIEW->commitInfo[tid].nonSpecSeqNum = head_inst->seqNum;
 
         // Change the instruction so it won't try to commit again until
@@ -1155,6 +1246,7 @@ Commit::commitHead(const DynInstPtr &head_inst, unsigned inst_num)
         }
 
         return false;
+        }
     }
 
     // Check if the instruction caused a fault.  If so, trap.

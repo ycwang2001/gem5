@@ -1056,6 +1056,37 @@ InstructionQueue::scheduleNonSpec(const InstSeqNum &inst)
 }
 
 void
+InstructionQueue::discardNonSpec(const InstSeqNum &inst)
+{
+    NonSpecMapIt inst_it = nonSpecInsts.find(inst);
+    if (inst_it == nonSpecInsts.end()) {
+        return;
+    }
+
+    DPRINTF(IQ, "Dropping pending non-speculative instruction [sn:%llu] "
+            "without scheduling it.\n", inst);
+    inst_it->second = nullptr;
+    nonSpecInsts.erase(inst_it);
+}
+
+void
+InstructionQueue::clearProducerState(const DynInstPtr &inst)
+{
+    assert(inst);
+
+    for (int dest_reg_idx = 0;
+         dest_reg_idx < inst->numDestRegs();
+         ++dest_reg_idx) {
+        PhysRegIdPtr dest_reg = inst->renamedDestIdx(dest_reg_idx);
+        if (dest_reg->isAlwaysReady()) {
+            continue;
+        }
+
+        dependGraph.clearInst(dest_reg->flatIndex());
+    }
+}
+
+void
 InstructionQueue::commit(const InstSeqNum &inst, ThreadID tid)
 {
     DPRINTF(IQ, "[tid:%i] Committing instructions older than [sn:%llu]\n",

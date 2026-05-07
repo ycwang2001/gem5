@@ -83,6 +83,11 @@ class ThreadContext;
 class Checkpoint;
 class Process;
 
+namespace lpu
+{
+class LPUTile;
+} // namespace lpu
+
 namespace o3
 {
 
@@ -111,6 +116,7 @@ class CPU : public BaseCPU
     };
 
     BaseMMU *mmu;
+    lpu::LPUTile *lpu;
     using LSQRequest = LSQ::LSQRequest;
 
     using PerThreadUnifiedRenameMap =
