@@ -1,0 +1,22 @@
+# -*- mode:python -*-
+
+Import('*')
+
+SimObject('LPUTile.py', sim_objects=['LPUTile'])
+
+Source('LPUTile.cc')
+
+DebugFlag('LpuO3')
+DebugFlag('LpuTFE')
+DebugFlag('LpuToken')
+DebugFlag('LpuTAddr')
+DebugFlag('LpuScoreboard')
+DebugFlag('LpuSMEM')
+DebugFlag('LpuTMEM')
+DebugFlag('LpuDMA')
+DebugFlag('LpuTCP')
+DebugFlag('LpuLDST')
+DebugFlag('LpuMMA')
+DebugFlag('LpuSched')
+DebugFlag('LpuDrain')
+DebugFlag('LpuTrace')
