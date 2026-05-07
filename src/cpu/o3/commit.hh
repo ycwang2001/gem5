@@ -41,6 +41,7 @@
 #ifndef __CPU_O3_COMMIT_HH__
 #define __CPU_O3_COMMIT_HH__
 
+#include <cstdint>
 #include <queue>
 
 #include "base/statistics.hh"
@@ -233,6 +234,9 @@ class Commit
      * to be sent back to previous stages.
      */
     bool changedROBEntries();
+
+    /** Counts XTM dyninsts in the current thread that a squash will remove. */
+    uint64_t countXtmYoungerThan(ThreadID tid, InstSeqNum seq_num) const;
 
     /** Squashes all in flight instructions. */
     void squashAll(ThreadID tid);
