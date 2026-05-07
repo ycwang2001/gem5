@@ -161,6 +161,15 @@ CompletionTable::reservationMatches(
 }
 
 void
+CompletionTable::bumpSlotEpoch(CompletionSlot &slot)
+{
+    ++slot.epoch;
+    if (slot.epoch == 0) {
+        ++slot.epoch;
+    }
+}
+
+void
 CompletionTable::returnSlotToFree(uint16_t slot_index)
 {
     auto &slot = slots[slot_index];
@@ -295,6 +304,7 @@ CompletionTable::abortAccept(const CompletionAbortAcceptReq &req)
         auto &slot = slots[req.reservation.slot];
         if (slot.state == SlotState::ReservedNonVisible &&
             reservationMatches(slot, req.reservation)) {
+            bumpSlotEpoch(slot);
             returnSlotToFree(req.reservation.slot);
             resp.returnedSlot = req.reservation.slot;
             ++stats.aborts;
@@ -466,7 +476,7 @@ CompletionTable::tryRecycleObserved(const Token &token)
 
     const TokenBits parts = decodeToken(token);
     slot->state = SlotState::Reusable;
-    slot->epoch++;
+    bumpSlotEpoch(*slot);
     returnSlotToFree(parts.slot);
     resp.status = LpuStatus::Accept;
     resp.recycledSlot = parts.slot;

@@ -293,6 +293,14 @@ runQueryBusy(void)
     return 0;
 }
 
+static int
+runQueryInvalid(void)
+{
+    (void)xtmTquery(1);
+    emitMsg("query-invalid-unreachable\n");
+    return 17;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -330,6 +338,9 @@ main(int argc, char **argv)
     }
     if (strcmp(mode, "query-busy") == 0) {
         return runQueryBusy();
+    }
+    if (strcmp(mode, "query-invalid") == 0) {
+        return runQueryInvalid();
     }
 
     emitMsg("unknown-mode\n");

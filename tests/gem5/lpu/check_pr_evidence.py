@@ -1212,6 +1212,7 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
             "AllocatedBusy",
             "VisDoneDoneOk",
             "VisDoneDoneErr",
+            "bumpSlotEpoch",
             "terrMirrorQueue",
             "terrMirrorSuppressed",
             "completionSlotState",
@@ -1226,6 +1227,37 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
                     "src/lpu/state/completion_table.cc",
                     f"missing CompletionTable behavior marker {marker}",
                 )
+        if not re.search(
+            r"CompletionTable::abortAccept.*?bumpSlotEpoch\(slot\).*?"
+            r"returnSlotToFree",
+            text,
+            re.DOTALL,
+        ):
+            add_failure(
+                failures,
+                "pr2-evidence",
+                "src/lpu/state/completion_table.cc",
+                "abortAccept must bump the slot epoch before free-list reuse",
+            )
+        if not re.search(
+            r"CompletionTable::tryRecycleObserved.*?bumpSlotEpoch\(\*slot\)"
+            r".*?returnSlotToFree",
+            text,
+            re.DOTALL,
+        ):
+            add_failure(
+                failures,
+                "pr2-evidence",
+                "src/lpu/state/completion_table.cc",
+                "tryRecycleObserved must bump the slot epoch before reuse",
+            )
+        if "slot.epoch == 0" not in text:
+            add_failure(
+                failures,
+                "pr2-evidence",
+                "src/lpu/state/completion_table.cc",
+                "epoch bump must skip epoch zero because token epoch zero is invalid",
+            )
 
     lpu_hh = repo_root / "src" / "lpu" / "LPUTile.hh"
     if lpu_hh.is_file() and "std::unique_ptr<CompletionTable>" not in read_text(lpu_hh):
@@ -1279,6 +1311,35 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
                 "src/lpu/o3/LpuO3Bridge.cc",
                 "PR2 bridge must not return the PR1 synthetic token",
             )
+
+    pr2_test = repo_root / "tests" / "gem5" / "lpu" / "test_pr2.py"
+    if pr2_test.is_file():
+        text = read_text(pr2_test)
+        for marker in (
+            "lpu_pr2_tquery_busy_real_token",
+            'lpu_completion_stat("reserveAccepted", "1")',
+            'lpu_completion_stat("tokensCommitted", "1")',
+            'lpu_completion_stat("queryBusy", "1")',
+            'lpu_completion_stat("staleTokenRejects", "0")',
+            "lpu_pr2_tquery_invalid_stale_token_fault",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr2-evidence",
+                    "tests/gem5/lpu/test_pr2.py",
+                    f"missing PR2 runtime evidence marker {marker}",
+                )
+
+    xtm_guest = repo_root / "tests" / "test-progs" / "lpu-xtm-pr1" / \
+        "src" / "lpu-xtm-pr1.c"
+    if xtm_guest.is_file() and "query-invalid" not in read_text(xtm_guest):
+        add_failure(
+            failures,
+            "pr2-evidence",
+            "tests/test-progs/lpu-xtm-pr1/src/lpu-xtm-pr1.c",
+            "missing PR2 invalid-token guest mode query-invalid",
+        )
 
 
 def main() -> int:

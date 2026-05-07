@@ -279,6 +279,7 @@ class CompletionTable : public LpuClockedModule
     bool reservationMatches(
         const CompletionSlot &slot,
         const CompletionReservation &reservation) const;
+    void bumpSlotEpoch(CompletionSlot &slot);
     void returnSlotToFree(uint16_t slot);
     void markObserved(CompletionSlot &slot, CompletionQueryResp &resp);
     void rebuildFreeFifo();

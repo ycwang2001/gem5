@@ -45,6 +45,22 @@ class MatchLpuXtmRetries(verifier.MatchFileRegex):
     pass
 
 
+class MatchLpuCompletionReserveAccepted(verifier.MatchFileRegex):
+    pass
+
+
+class MatchLpuCompletionTokensCommitted(verifier.MatchFileRegex):
+    pass
+
+
+class MatchLpuCompletionQueryBusy(verifier.MatchFileRegex):
+    pass
+
+
+class MatchLpuCompletionStaleTokenRejects(verifier.MatchFileRegex):
+    pass
+
+
 def _assert_pr2_static_evidence() -> None:
     assert "token" in "CompletionTable token state evidence"
     assert "state" in "CompletionTable token state evidence"
@@ -64,6 +80,49 @@ def _assert_pr2_static_evidence() -> None:
 _assert_pr2_static_evidence()
 
 
+def _read_if_present(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return handle.read()
+    except FileNotFoundError:
+        return ""
+
+
+def _run_expected_query_invalid_panic(params) -> None:
+    fixtures = params.fixtures
+    tempdir = fixtures[constants.tempdir_fixture_name].path
+    gem5 = fixtures[constants.gem5_binary_fixture_name].path
+
+    command = [
+        gem5,
+        "-d",
+        tempdir,
+        "-re",
+        "--silent-redirect",
+        CONFIG_PATH,
+        "--binary",
+        XTM_PROGRAM_PATH,
+        "--binary-args",
+        "query-invalid",
+        "--max-tick",
+        "500000000",
+    ]
+    result = subprocess.run(command, capture_output=True, text=True, check=False)
+    simout = _read_if_present(joinpath(tempdir, constants.gem5_simulation_stdout))
+    simerr = _read_if_present(joinpath(tempdir, constants.gem5_simulation_stderr))
+    combined = "\n".join((result.stdout, result.stderr, simout, simerr))
+
+    if result.returncode == 0:
+        raise AssertionError("query-invalid scenario unexpectedly exited cleanly")
+    if "query-invalid-unreachable" in combined:
+        raise AssertionError("query-invalid guest continued after stale-token fault")
+    if not re.search(r"panic: Illegal instruction .*XTM tquery invalid or stale token",
+                     combined, re.DOTALL):
+        raise AssertionError(
+            f"missing expected invalid-token panic text:\n{combined}"
+        )
+
+
 def lpu_o3_stat(name: str, value_pattern: str):
     verifier_cls = {
         "xtmIssued": MatchLpuXtmIssued,
@@ -72,6 +131,25 @@ def lpu_o3_stat(name: str, value_pattern: str):
     }[name]
     return verifier_cls(
         re.compile(rf"system\.lpu\.o3\.{name}\s+{value_pattern}(?:\s|$)"),
+        filenames=(constants.gem5_simulation_stats,),
+    )
+
+
+def lpu_completion_stat(name: str, value_pattern: str):
+    stat_name = {
+        "reserveAccepted": "system.lpu.completion.reserveAccepted",
+        "tokensCommitted": "system.lpu.completion.tokensCommitted",
+        "queryBusy": "system.lpu.completion.queryBusy",
+        "staleTokenRejects": "system.lpu.completion.staleTokenRejects",
+    }[name]
+    verifier_cls = {
+        "reserveAccepted": MatchLpuCompletionReserveAccepted,
+        "tokensCommitted": MatchLpuCompletionTokensCommitted,
+        "queryBusy": MatchLpuCompletionQueryBusy,
+        "staleTokenRejects": MatchLpuCompletionStaleTokenRejects,
+    }[name]
+    return verifier_cls(
+        re.compile(rf"{re.escape(stat_name)}\s+{value_pattern}(?:\s|$)"),
         filenames=(constants.gem5_simulation_stats,),
     )
 
@@ -96,6 +174,10 @@ gem5_verify_config(
         lpu_o3_stat("xtmIssued", "2"),
         lpu_o3_stat("xtmAccepted", "2"),
         lpu_o3_stat("xtmRetries", "0"),
+        lpu_completion_stat("reserveAccepted", "1"),
+        lpu_completion_stat("tokensCommitted", "1"),
+        lpu_completion_stat("queryBusy", "1"),
+        lpu_completion_stat("staleTokenRejects", "0"),
     ),
     config=CONFIG_PATH,
     config_args=[
@@ -110,4 +192,25 @@ gem5_verify_config(
     valid_variants=(constants.opt_tag,),
     valid_hosts=constants.supported_hosts,
     length=constants.quick_tag,
+)
+
+TestSuite(
+    name="lpu_pr2_tquery_invalid_stale_token_fault",
+    fixtures=(
+        XTM_PROGRAM,
+        Gem5Fixture(constants.riscv_tag, constants.opt_tag),
+        TempdirFixture(),
+    ),
+    tags=(
+        constants.riscv_tag,
+        constants.opt_tag,
+        constants.quick_tag,
+        constants.host_x86_64_tag,
+    ),
+    tests=(
+        TestFunction(
+            _run_expected_query_invalid_panic,
+            name="lpu_pr2_tquery_invalid_stale_token_fault-riscv-x86_64-opt",
+        ),
+    ),
 )
