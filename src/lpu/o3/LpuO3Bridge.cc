@@ -126,8 +126,18 @@ LpuO3Bridge::eraseRobKey(ThreadID tid, InstSeqNum seq_num)
 }
 
 void
-LpuO3Bridge::squashYoungerThan(ThreadID tid, InstSeqNum seq_num)
+LpuO3Bridge::squashYoungerThan(
+    ThreadID tid, InstSeqNum seq_num, uint64_t squashed_xtm)
 {
+    owner.stats.o3.xtmSquashed += squashed_xtm;
+    if (squashed_xtm != 0) {
+        DPRINTF(LpuO3,
+                "O3 squash removed %llu younger XTM dyninst(s) "
+                "[tid:%u] [sn>%llu]\n",
+                static_cast<unsigned long long>(squashed_xtm),
+                tid, seq_num);
+    }
+
     for (auto it = attempts.begin(); it != attempts.end();) {
         const auto key = it->first;
 

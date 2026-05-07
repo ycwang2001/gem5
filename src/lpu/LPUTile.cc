@@ -82,6 +82,8 @@ LPUTile::O3Stats::O3Stats(statistics::Group *parent)
                "ROB-head XTM retries requested by the LPU bridge"),
       ADD_STAT(commitStallAccept, statistics::units::Count::get(),
                "O3 commit stalls while waiting for LPU accept"),
+      ADD_STAT(xtmSquashed, statistics::units::Count::get(),
+               "XTM dyninsts removed by O3 squashes before ROB-head accept"),
       ADD_STAT(preAcceptSquash, statistics::units::Count::get(),
                "XTM instructions squashed before LPU accept")
 {
@@ -270,9 +272,10 @@ LPUTile::tryExecuteAtRobHead(const XtmO3Command &cmd)
 }
 
 void
-LPUTile::squashXtmYoungerThan(ThreadID tid, InstSeqNum seq_num)
+LPUTile::squashXtmYoungerThan(
+    ThreadID tid, InstSeqNum seq_num, uint64_t squashed_xtm)
 {
-    o3Bridge->squashYoungerThan(tid, seq_num);
+    o3Bridge->squashYoungerThan(tid, seq_num, squashed_xtm);
 }
 
 void

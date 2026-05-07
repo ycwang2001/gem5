@@ -16,7 +16,8 @@ class LpuO3Bridge
     explicit LpuO3Bridge(LPUTile &owner);
 
     XtmO3Response tryExecuteAtRobHead(const XtmO3Command &cmd);
-    void squashYoungerThan(ThreadID tid, InstSeqNum seq_num);
+    void squashYoungerThan(
+        ThreadID tid, InstSeqNum seq_num, uint64_t squashed_xtm);
     void notifyDynInstExecuted(ThreadID tid, InstSeqNum seq_num);
 
   private:

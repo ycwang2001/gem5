@@ -957,37 +957,43 @@ def validate_pr1_xtm_bridge(repo_root: Path, failures) -> None:
                 "wrong_path_tmma_launch_no_token",
                 "wrongpath-tmma-launch",
                 "wrongpath-tmma-launch-ok",
-                {"xtmIssued": "0", "xtmAccepted": "0", "xtmRetries": "0"},
+                {"xtmIssued": "0", "xtmAccepted": "0", "xtmRetries": "0",
+                 "xtmSquashed": "[1-9][0-9]*"},
             ),
             (
                 "wrong_path_tdma_no_queue_entry",
                 "wrongpath-tdma",
                 "wrongpath-tdma-ok",
-                {"xtmIssued": "0", "xtmAccepted": "0", "xtmRetries": "0"},
+                {"xtmIssued": "0", "xtmAccepted": "0", "xtmRetries": "0",
+                 "xtmSquashed": "[1-9][0-9]*"},
             ),
             (
                 "wrong_path_tfree_no_release",
                 "wrongpath-tfree",
                 "wrongpath-tfree-ok",
-                {"xtmIssued": "0", "xtmAccepted": "0", "xtmRetries": "0"},
+                {"xtmIssued": "0", "xtmAccepted": "0", "xtmRetries": "0",
+                 "xtmSquashed": "[1-9][0-9]*"},
             ),
             (
                 "wrong_path_tfence_desc_no_epoch_bump",
                 "wrongpath-tfence-desc",
                 "wrongpath-tfence-desc-ok",
-                {"xtmIssued": "0", "xtmAccepted": "0", "xtmRetries": "0"},
+                {"xtmIssued": "0", "xtmAccepted": "0", "xtmRetries": "0",
+                 "xtmSquashed": "[1-9][0-9]*"},
             ),
             (
                 "accepted_launch_survives_younger_squash",
                 "accepted-launch-younger-squash",
                 "accepted-launch-younger-squash-ok",
-                {"xtmIssued": "1", "xtmAccepted": "1", "xtmRetries": "0"},
+                {"xtmIssued": "1", "xtmAccepted": "1", "xtmRetries": "0",
+                 "xtmSquashed": "[1-9][0-9]*"},
             ),
             (
                 "accepted_talloc_survives_younger_squash",
                 "accepted-talloc-younger-squash",
                 "accepted-talloc-younger-squash-ok",
-                {"xtmIssued": "1", "xtmAccepted": "1", "xtmRetries": "0"},
+                {"xtmIssued": "1", "xtmAccepted": "1", "xtmRetries": "0",
+                 "xtmSquashed": "[1-9][0-9]*"},
             ),
             (
                 "lpu_pr1_retrylater_idempotent",
@@ -1053,6 +1059,8 @@ def validate_pr1_xtm_bridge(repo_root: Path, failures) -> None:
                        "recordRetry",
                        "recordAccepted",
                        "eraseRobKey",
+                       "xtmSquashed",
+                       "squashed_xtm",
                        "preAcceptSquash",
                        "acceptedResponses"):
             if marker not in text:
@@ -1061,6 +1069,19 @@ def validate_pr1_xtm_bridge(repo_root: Path, failures) -> None:
                     "pr1-evidence",
                     "src/lpu/o3/LpuO3Bridge.cc",
                     f"missing PR1 bridge implementation marker {marker}",
+                )
+
+    commit_cc = repo_root / "src" / "cpu" / "o3" / "commit.cc"
+    if commit_cc.is_file():
+        text = read_text(commit_cc)
+        for marker in ("countXtmYoungerThan", "squashed_xtm",
+                       "squashXtmYoungerThan"):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr1-evidence",
+                    "src/cpu/o3/commit.cc",
+                    f"missing PR1 squash-count marker {marker}",
                 )
 
 

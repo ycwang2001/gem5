@@ -42,7 +42,8 @@ class LPUTile : public ClockedObject
     void serialize(CheckpointOut &cp) const override;
     void unserialize(CheckpointIn &cp) override;
     XtmO3Response tryExecuteAtRobHead(const XtmO3Command &cmd);
-    void squashXtmYoungerThan(ThreadID tid, InstSeqNum seq_num);
+    void squashXtmYoungerThan(
+        ThreadID tid, InstSeqNum seq_num, uint64_t squashed_xtm);
     void notifyXtmDynInstExecuted(ThreadID tid, InstSeqNum seq_num);
 
   private:
@@ -83,6 +84,7 @@ class LPUTile : public ClockedObject
         statistics::Scalar xtmAccepted;
         statistics::Scalar xtmRetries;
         statistics::Scalar commitStallAccept;
+        statistics::Scalar xtmSquashed;
         statistics::Scalar preAcceptSquash;
     };
 

@@ -45,6 +45,10 @@ class MatchLpuXtmRetries(verifier.MatchFileRegex):
     pass
 
 
+class MatchLpuXtmSquashed(verifier.MatchFileRegex):
+    pass
+
+
 def _assert_pr1_static_evidence() -> None:
     result = subprocess.run(
         [EVIDENCE_SCRIPT, "--repo-root", config.base_dir],
@@ -68,6 +72,7 @@ def lpu_o3_stat(name: str, value_pattern: str):
         "xtmIssued": MatchLpuXtmIssued,
         "xtmAccepted": MatchLpuXtmAccepted,
         "xtmRetries": MatchLpuXtmRetries,
+        "xtmSquashed": MatchLpuXtmSquashed,
     }[name]
     return verifier_cls(
         re.compile(rf"system\.lpu\.o3\.{name}\s+{value_pattern}(?:\s|$)"),
@@ -158,6 +163,7 @@ gem5_verify_config(
         lpu_o3_stat("xtmIssued", "0"),
         lpu_o3_stat("xtmAccepted", "0"),
         lpu_o3_stat("xtmRetries", "0"),
+        lpu_o3_stat("xtmSquashed", "[1-9][0-9]*"),
     ),
     config=CONFIG_PATH,
     config_args=[
@@ -194,6 +200,7 @@ gem5_verify_config(
         lpu_o3_stat("xtmIssued", "0"),
         lpu_o3_stat("xtmAccepted", "0"),
         lpu_o3_stat("xtmRetries", "0"),
+        lpu_o3_stat("xtmSquashed", "[1-9][0-9]*"),
     ),
     config=CONFIG_PATH,
     config_args=[
@@ -230,6 +237,7 @@ gem5_verify_config(
         lpu_o3_stat("xtmIssued", "0"),
         lpu_o3_stat("xtmAccepted", "0"),
         lpu_o3_stat("xtmRetries", "0"),
+        lpu_o3_stat("xtmSquashed", "[1-9][0-9]*"),
     ),
     config=CONFIG_PATH,
     config_args=[
@@ -266,6 +274,7 @@ gem5_verify_config(
         lpu_o3_stat("xtmIssued", "0"),
         lpu_o3_stat("xtmAccepted", "0"),
         lpu_o3_stat("xtmRetries", "0"),
+        lpu_o3_stat("xtmSquashed", "[1-9][0-9]*"),
     ),
     config=CONFIG_PATH,
     config_args=[
@@ -302,6 +311,7 @@ gem5_verify_config(
         lpu_o3_stat("xtmIssued", "1"),
         lpu_o3_stat("xtmAccepted", "1"),
         lpu_o3_stat("xtmRetries", "0"),
+        lpu_o3_stat("xtmSquashed", "[1-9][0-9]*"),
     ),
     config=CONFIG_PATH,
     config_args=[
@@ -338,6 +348,7 @@ gem5_verify_config(
         lpu_o3_stat("xtmIssued", "1"),
         lpu_o3_stat("xtmAccepted", "1"),
         lpu_o3_stat("xtmRetries", "0"),
+        lpu_o3_stat("xtmSquashed", "[1-9][0-9]*"),
     ),
     config=CONFIG_PATH,
     config_args=[
@@ -374,6 +385,7 @@ gem5_verify_config(
         lpu_o3_stat("xtmIssued", "1"),
         lpu_o3_stat("xtmAccepted", "1"),
         lpu_o3_stat("xtmRetries", "0"),
+        lpu_o3_stat("xtmSquashed", "[1-9][0-9]*"),
     ),
     config=CONFIG_PATH,
     config_args=[

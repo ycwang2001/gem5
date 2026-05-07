@@ -542,6 +542,25 @@ Commit::generateTCEvent(ThreadID tid)
     tcSquash[tid] = true;
 }
 
+uint64_t
+Commit::countXtmYoungerThan(ThreadID tid, InstSeqNum seq_num) const
+{
+    uint64_t count = 0;
+
+    for (const auto &inst : cpu->instList) {
+        if (inst->threadNumber != tid || inst->seqNum <= seq_num ||
+            inst->isSquashed()) {
+            continue;
+        }
+        if (dynamic_cast<const RiscvISA::XtmInst *>(
+                inst->staticInst.get())) {
+            ++count;
+        }
+    }
+
+    return count;
+}
+
 void
 Commit::squashAll(ThreadID tid)
 {
@@ -551,6 +570,7 @@ Commit::squashAll(ThreadID tid)
     // all instructions of this thread.
     InstSeqNum squashed_inst = rob->isEmpty(tid) ?
         lastCommitedSeqNum[tid] : rob->readHeadInst(tid)->seqNum - 1;
+    const uint64_t squashed_xtm = countXtmYoungerThan(tid, squashed_inst);
 
     // All younger instructions will be squashed. Set the sequence
     // number as the youngest instruction in the ROB (0 in this case.
@@ -561,7 +581,7 @@ Commit::squashAll(ThreadID tid)
     changedROBNumEntries[tid] = true;
 
     if (cpu->lpu) {
-        cpu->lpu->squashXtmYoungerThan(tid, squashed_inst);
+        cpu->lpu->squashXtmYoungerThan(tid, squashed_inst, squashed_xtm);
     }
 
     // Send back the sequence number of the squashed instruction.
@@ -859,6 +879,8 @@ Commit::commit()
             if (fromIEW->includeSquashInst[tid]) {
                 squashed_inst--;
             }
+            const uint64_t squashed_xtm =
+                countXtmYoungerThan(tid, squashed_inst);
 
             // All younger instructions will be squashed. Set the sequence
             // number as the youngest instruction in the ROB.
@@ -868,7 +890,8 @@ Commit::commit()
             changedROBNumEntries[tid] = true;
 
             if (cpu->lpu) {
-                cpu->lpu->squashXtmYoungerThan(tid, squashed_inst);
+                cpu->lpu->squashXtmYoungerThan(
+                    tid, squashed_inst, squashed_xtm);
             }
 
             toIEW->commitInfo[tid].doneSeqNum = squashed_inst;
