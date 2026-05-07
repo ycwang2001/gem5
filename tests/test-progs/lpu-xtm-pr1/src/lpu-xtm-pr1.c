@@ -2,6 +2,11 @@
 #include <string.h>
 #include <unistd.h>
 
+static volatile uint64_t wrongPathGateNumerator = 97;
+static volatile uint64_t wrongPathGateDenominator = 97;
+static volatile uint64_t youngerSquashGateNumerator = 0;
+static volatile uint64_t youngerSquashGateDenominator = 97;
+
 static void
 emitMsg(const char *msg)
 {
@@ -113,7 +118,8 @@ runDependentTalloc(void)
 static int
 runWrongPathTmmaLaunch(void)
 {
-    volatile int gate = 1;
+    volatile uint64_t gate =
+        wrongPathGateNumerator / wrongPathGateDenominator;
     if (gate) {
         goto skipped_xtm;
     }
@@ -129,7 +135,8 @@ runWrongPathTmmaLaunch(void)
 static int
 runWrongPathTdma(void)
 {
-    volatile int gate = 1;
+    volatile uint64_t gate =
+        wrongPathGateNumerator / wrongPathGateDenominator;
     if (gate) {
         goto skipped_xtm;
     }
@@ -145,7 +152,8 @@ runWrongPathTdma(void)
 static int
 runWrongPathTfree(void)
 {
-    volatile int gate = 1;
+    volatile uint64_t gate =
+        wrongPathGateNumerator / wrongPathGateDenominator;
     if (gate) {
         goto skipped_xtm;
     }
@@ -161,7 +169,8 @@ runWrongPathTfree(void)
 static int
 runWrongPathTfenceDesc(void)
 {
-    volatile int gate = 1;
+    volatile uint64_t gate =
+        wrongPathGateNumerator / wrongPathGateDenominator;
     if (gate) {
         goto skipped_xtm;
     }
@@ -177,7 +186,8 @@ runWrongPathTfenceDesc(void)
 static int
 runAcceptedLaunchYoungerSquash(void)
 {
-    volatile int gate = 0;
+    volatile uint64_t gate =
+        youngerSquashGateNumerator / youngerSquashGateDenominator;
     uint64_t token = xtmTcp(0);
 
     if (token != 1) {
@@ -198,7 +208,8 @@ runAcceptedLaunchYoungerSquash(void)
 static int
 runAcceptedTfenceDescYoungerSquash(void)
 {
-    volatile int gate = 0;
+    volatile uint64_t gate =
+        youngerSquashGateNumerator / youngerSquashGateDenominator;
 
     xtmTfenceDesc();
     if (!gate) {
@@ -216,7 +227,8 @@ runAcceptedTfenceDescYoungerSquash(void)
 static int
 runAcceptedTallocYoungerSquash(void)
 {
-    volatile int gate = 0;
+    volatile uint64_t gate =
+        youngerSquashGateNumerator / youngerSquashGateDenominator;
     uint64_t token = xtmTalloc(1);
 
     if (token != 0) {

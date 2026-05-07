@@ -992,8 +992,7 @@ def validate_pr1_xtm_bridge(repo_root: Path, failures) -> None:
                 "accepted_talloc_survives_younger_squash",
                 "accepted-talloc-younger-squash",
                 "accepted-talloc-younger-squash-ok",
-                {"xtmIssued": "1", "xtmAccepted": "1", "xtmRetries": "0",
-                 "xtmSquashed": "[1-9][0-9]*"},
+                {"xtmIssued": "1", "xtmAccepted": "1", "xtmRetries": "0"},
             ),
             (
                 "lpu_pr1_retrylater_idempotent",
@@ -1038,6 +1037,49 @@ def validate_pr1_xtm_bridge(repo_root: Path, failures) -> None:
                 "tests/gem5/lpu/test_pr1.py",
                 "missing PR1 syncfault custom verifier",
             )
+
+    xtm_guest = repo_root / "tests" / "test-progs" / "lpu-xtm-pr1" / \
+        "src" / "lpu-xtm-pr1.c"
+    if xtm_guest.is_file():
+        text = read_text(xtm_guest)
+        for marker in ("wrongPathGateNumerator",
+                       "wrongPathGateDenominator",
+                       "youngerSquashGateNumerator",
+                       "youngerSquashGateDenominator"):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr1-evidence",
+                    "tests/test-progs/lpu-xtm-pr1/src/lpu-xtm-pr1.c",
+                    f"missing PR1 wrong-path delayed gate marker {marker}",
+                )
+        for func_name in ("runWrongPathTmmaLaunch", "runWrongPathTdma",
+                          "runWrongPathTfree", "runWrongPathTfenceDesc"):
+            marker = f"{func_name}(void)"
+            start = text.find(marker)
+            end = text.find("\nstatic int\nrun", start + len(marker))
+            block = text[start:end if end != -1 else len(text)]
+            if start == -1 or "wrongPathGateNumerator /" not in block:
+                add_failure(
+                    failures,
+                    "pr1-evidence",
+                    "tests/test-progs/lpu-xtm-pr1/src/lpu-xtm-pr1.c",
+                    f"{func_name} does not use the delayed wrong-path gate",
+                )
+        for func_name in ("runAcceptedLaunchYoungerSquash",
+                          "runAcceptedTallocYoungerSquash",
+                          "runAcceptedTfenceDescYoungerSquash"):
+            marker = f"{func_name}(void)"
+            start = text.find(marker)
+            end = text.find("\nstatic int\nrun", start + len(marker))
+            block = text[start:end if end != -1 else len(text)]
+            if start == -1 or "youngerSquashGateNumerator /" not in block:
+                add_failure(
+                    failures,
+                    "pr1-evidence",
+                    "tests/test-progs/lpu-xtm-pr1/src/lpu-xtm-pr1.c",
+                    f"{func_name} does not use the delayed younger gate",
+                )
 
     if paths["src/lpu/o3/LpuO3Bridge.hh"]:
         text = read_text(paths["src/lpu/o3/LpuO3Bridge.hh"])

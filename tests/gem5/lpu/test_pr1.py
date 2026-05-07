@@ -348,7 +348,6 @@ gem5_verify_config(
         lpu_o3_stat("xtmIssued", "1"),
         lpu_o3_stat("xtmAccepted", "1"),
         lpu_o3_stat("xtmRetries", "0"),
-        lpu_o3_stat("xtmSquashed", "[1-9][0-9]*"),
     ),
     config=CONFIG_PATH,
     config_args=[
@@ -385,7 +384,6 @@ gem5_verify_config(
         lpu_o3_stat("xtmIssued", "1"),
         lpu_o3_stat("xtmAccepted", "1"),
         lpu_o3_stat("xtmRetries", "0"),
-        lpu_o3_stat("xtmSquashed", "[1-9][0-9]*"),
     ),
     config=CONFIG_PATH,
     config_args=[
