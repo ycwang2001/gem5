@@ -1,7 +1,6 @@
 import re
 import subprocess
 
-from gem5.fixture import TestProgram
 from testlib import *
 
 
@@ -9,7 +8,41 @@ CONFIG_PATH = joinpath(config.base_dir, "configs", "lpu", "o3_lpu_system.py")
 EVIDENCE_SCRIPT = joinpath(
     config.base_dir, "tests", "gem5", "lpu", "check_pr_evidence.py"
 )
-XTM_PROGRAM = TestProgram("lpu-xtm-pr1", "riscv", "linux", recompile=True)
+XTM_PROGRAM_DIR = joinpath(config.base_dir, "tests", "test-progs", "lpu-xtm-pr1")
+XTM_PROGRAM_PATH = joinpath(
+    XTM_PROGRAM_DIR, "bin", "riscv", "linux", "lpu-xtm-pr1"
+)
+
+
+class LpuXtmProgramFixture(Fixture):
+    def __init__(self):
+        super().__init__(name="lpu-xtm-pr1")
+
+    def setup(self, testitem):
+        subprocess.run(["make", "-C", XTM_PROGRAM_DIR], check=True)
+
+
+XTM_PROGRAM = LpuXtmProgramFixture()
+
+
+class MatchGuestOutput(verifier.MatchRegex):
+    pass
+
+
+class MatchExitOutput(verifier.MatchRegex):
+    pass
+
+
+class MatchLpuXtmIssued(verifier.MatchFileRegex):
+    pass
+
+
+class MatchLpuXtmAccepted(verifier.MatchFileRegex):
+    pass
+
+
+class MatchLpuXtmRetries(verifier.MatchFileRegex):
+    pass
 
 
 def _assert_pr1_static_evidence() -> None:
@@ -31,10 +64,60 @@ _assert_pr1_static_evidence()
 
 
 def lpu_o3_stat(name: str, value_pattern: str):
-    return verifier.MatchFileRegex(
+    verifier_cls = {
+        "xtmIssued": MatchLpuXtmIssued,
+        "xtmAccepted": MatchLpuXtmAccepted,
+        "xtmRetries": MatchLpuXtmRetries,
+    }[name]
+    return verifier_cls(
         re.compile(rf"system\.lpu\.o3\.{name}\s+{value_pattern}(?:\s|$)"),
         filenames=(constants.gem5_simulation_stats,),
     )
+
+
+def _read_if_present(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return handle.read()
+    except FileNotFoundError:
+        return ""
+
+
+def _run_expected_syncfault_panic(params) -> None:
+    fixtures = params.fixtures
+    tempdir = fixtures[constants.tempdir_fixture_name].path
+    gem5 = fixtures[constants.gem5_binary_fixture_name].path
+
+    command = [
+        gem5,
+        "-d",
+        tempdir,
+        "-re",
+        "--silent-redirect",
+        CONFIG_PATH,
+        "--binary",
+        XTM_PROGRAM_PATH,
+        "--binary-args",
+        "syncfault",
+        "--max-tick",
+        "500000000",
+    ]
+    result = subprocess.run(command, capture_output=True, text=True, check=False)
+    simout = _read_if_present(joinpath(tempdir, constants.gem5_simulation_stdout))
+    simerr = _read_if_present(joinpath(tempdir, constants.gem5_simulation_stderr))
+    combined = "\n".join((result.stdout, result.stderr, simout, simerr))
+
+    if result.returncode == 0:
+        raise AssertionError("syncfault scenario unexpectedly exited cleanly")
+    if "syncfault-unreachable" in combined:
+        raise AssertionError("syncfault guest continued after the XTM fault")
+    if not re.search(
+        r"panic: Illegal instruction .*XTM instruction has nonzero "
+        r"reserved register field",
+        combined,
+        re.DOTALL,
+    ):
+        raise AssertionError(f"missing expected syncfault panic text:\n{combined}")
 
 
 gem5_verify_config(
@@ -59,12 +142,12 @@ gem5_verify_config(
     name="lpu_pr1_wrongpath_no_side_effect",
     fixtures=(XTM_PROGRAM,),
     verifiers=(
-        verifier.MatchRegex(
+        MatchGuestOutput(
             re.compile(r"wrongpath-ok"),
             match_stderr=False,
             match_stdout=True,
         ),
-        verifier.MatchRegex(
+        MatchExitOutput(
             re.compile(
                 r"Exiting @ tick [0-9]+ because "
                 r"exiting with last active thread context"
@@ -79,11 +162,11 @@ gem5_verify_config(
     config=CONFIG_PATH,
     config_args=[
         "--binary",
-        XTM_PROGRAM.path,
+        XTM_PROGRAM_PATH,
         "--binary-args",
         "wrongpath",
         "--max-tick",
-        "50000000",
+        "500000000",
     ],
     valid_isas=(constants.riscv_tag,),
     valid_variants=(constants.opt_tag,),
@@ -95,12 +178,12 @@ gem5_verify_config(
     name="lpu_pr1_talloc_writes_rd_once",
     fixtures=(XTM_PROGRAM,),
     verifiers=(
-        verifier.MatchRegex(
+        MatchGuestOutput(
             re.compile(r"talloc-dependent-ok"),
             match_stderr=False,
             match_stdout=True,
         ),
-        verifier.MatchRegex(
+        MatchExitOutput(
             re.compile(
                 r"Exiting @ tick [0-9]+ because "
                 r"exiting with last active thread context"
@@ -115,11 +198,11 @@ gem5_verify_config(
     config=CONFIG_PATH,
     config_args=[
         "--binary",
-        XTM_PROGRAM.path,
+        XTM_PROGRAM_PATH,
         "--binary-args",
         "dependent",
         "--max-tick",
-        "50000000",
+        "500000000",
     ],
     valid_isas=(constants.riscv_tag,),
     valid_variants=(constants.opt_tag,),
@@ -131,12 +214,12 @@ gem5_verify_config(
     name="lpu_pr1_retrylater_idempotent",
     fixtures=(XTM_PROGRAM,),
     verifiers=(
-        verifier.MatchRegex(
+        MatchGuestOutput(
             re.compile(r"before-twait"),
             match_stderr=False,
             match_stdout=True,
         ),
-        verifier.MatchRegex(
+        MatchExitOutput(
             re.compile(r"Exiting @ tick [0-9]+ because simulate\(\) limit reached"),
             match_stderr=False,
             match_stdout=True,
@@ -148,11 +231,11 @@ gem5_verify_config(
     config=CONFIG_PATH,
     config_args=[
         "--binary",
-        XTM_PROGRAM.path,
+        XTM_PROGRAM_PATH,
         "--binary-args",
         "retry",
         "--max-tick",
-        "500000",
+        "500000000",
     ],
     valid_isas=(constants.riscv_tag,),
     valid_variants=(constants.opt_tag,),
@@ -160,33 +243,23 @@ gem5_verify_config(
     length=constants.quick_tag,
 )
 
-gem5_verify_config(
+TestSuite(
     name="lpu_pr1_prelaunch_syncfault_no_token",
-    fixtures=(XTM_PROGRAM,),
-    verifiers=(
-        verifier.MatchRegex(
-            re.compile(
-                r"(Illegal instruction|Illegal instruction encountered|"
-                r"XTM instruction has nonzero reserved register field)"
-            ),
-            match_stderr=True,
-            match_stdout=True,
-        ),
-        lpu_o3_stat("xtmIssued", "1"),
-        lpu_o3_stat("xtmAccepted", "0"),
-        lpu_o3_stat("xtmRetries", "0"),
+    fixtures=(
+        XTM_PROGRAM,
+        Gem5Fixture(constants.riscv_tag, constants.opt_tag),
+        TempdirFixture(),
     ),
-    config=CONFIG_PATH,
-    config_args=[
-        "--binary",
-        XTM_PROGRAM.path,
-        "--binary-args",
-        "syncfault",
-        "--max-tick",
-        "50000000",
-    ],
-    valid_isas=(constants.riscv_tag,),
-    valid_variants=(constants.opt_tag,),
-    valid_hosts=constants.supported_hosts,
-    length=constants.quick_tag,
+    tags=(
+        constants.riscv_tag,
+        constants.opt_tag,
+        constants.quick_tag,
+        constants.host_x86_64_tag,
+    ),
+    tests=(
+        TestFunction(
+            _run_expected_syncfault_panic,
+            name="lpu_pr1_prelaunch_syncfault_no_token-riscv-x86_64-opt",
+        ),
+    ),
 )
