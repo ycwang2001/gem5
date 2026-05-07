@@ -1,0 +1,296 @@
+#ifndef __LPU_STATE_COMPLETION_TABLE_HH__
+#define __LPU_STATE_COMPLETION_TABLE_HH__
+
+#include <cstdint>
+#include <deque>
+#include <string>
+#include <vector>
+
+#include "base/statistics.hh"
+#include "lpu/common/LpuClockedModule.hh"
+#include "lpu/common/LpuTypes.hh"
+#include "lpu/state/token.hh"
+
+namespace gem5::lpu
+{
+
+using TfeAcceptId = uint64_t;
+
+enum class TfeReservationState : uint8_t
+{
+    None,
+    Reserved,
+    Committed,
+    Aborted
+};
+
+enum class TfeReservationAbortReason : uint8_t
+{
+    None,
+    Stall,
+    Replay,
+    Reject,
+    Squash,
+    Drain
+};
+
+struct CompletionReservation
+{
+    TfeAcceptId acceptId = 0;
+    Token provisionalToken;
+    uint16_t slot = 0;
+    uint16_t epoch = 0;
+    CompletionEngine engine = CompletionEngine::Other;
+    uint64_t resourceMask = 0;
+    uint64_t rangeDigest = 0;
+    TfeReservationState state = TfeReservationState::None;
+    DebugId debugId;
+};
+
+struct CompletionReserveReq
+{
+    LpuReqHeader header;
+    TfeAcceptId acceptId = 0;
+    RobKey robKey;
+    CompletionEngine engine = CompletionEngine::Other;
+    uint8_t tokenFlags = 0;
+    uint64_t resourceMask = 0;
+    uint64_t rangeDigest = 0;
+    LpuPayload descriptorSnapshotRef;
+};
+
+struct CompletionReserveResp
+{
+    LpuRespHeader header;
+    LpuStatus status = LpuStatus::Reject;
+    CompletionReservation reservation;
+    LpuErrorCode error = LpuErrorCode::None;
+    Tick retryAfter = 0;
+    DebugId debugId;
+};
+
+struct CompletionCommitAcceptReq
+{
+    LpuReqHeader header;
+    TfeAcceptId acceptId = 0;
+    RobKey robKey;
+    Token provisionalToken;
+    CompletionReservation reservation;
+    bool downstreamReservationsCommitted = false;
+    DebugId debugId;
+};
+
+struct CompletionCommitAcceptResp
+{
+    LpuRespHeader header;
+    LpuStatus status = LpuStatus::Reject;
+    Token publishedToken;
+    LpuErrorCode error = LpuErrorCode::None;
+    DebugId debugId;
+};
+
+struct CompletionAbortAcceptReq
+{
+    LpuReqHeader header;
+    TfeAcceptId acceptId = 0;
+    RobKey robKey;
+    Token provisionalToken;
+    CompletionReservation reservation;
+    TfeReservationAbortReason reason = TfeReservationAbortReason::None;
+    DebugId debugId;
+};
+
+struct CompletionAbortAcceptResp
+{
+    LpuRespHeader header;
+    LpuStatus status = LpuStatus::Accept;
+    uint16_t returnedSlot = 0;
+    LpuErrorCode error = LpuErrorCode::None;
+    DebugId debugId;
+};
+
+enum class CompletionUpdateKind : uint8_t
+{
+    ExecDone,
+    VisDoneOk,
+    RuntimeErrorPendingVis,
+    VisDoneErr,
+    ReleaseAck
+};
+
+struct CompletionUpdateReq
+{
+    LpuReqHeader header;
+    Token token;
+    CompletionUpdateKind kind = CompletionUpdateKind::ExecDone;
+    LpuErrorCode errcode = LpuErrorCode::None;
+    uint64_t releaseMask = 0;
+    LpuPayload resultPayloadDigest;
+};
+
+struct CompletionUpdateResp
+{
+    LpuRespHeader header;
+    LpuStatus status = LpuStatus::Reject;
+    LpuErrorCode error = LpuErrorCode::None;
+    Tick retryAfter = 0;
+    DebugId debugId;
+};
+
+struct CompletionQueryReq
+{
+    LpuReqHeader header;
+    Token token;
+    bool observeTerminal = true;
+};
+
+struct CompletionQueryResp
+{
+    LpuRespHeader header;
+    LpuStatus status = LpuStatus::Reject;
+    uint8_t isaStateBits = 0;
+    LpuErrorCode errcode = LpuErrorCode::None;
+    bool terminalVisible = false;
+    bool observedThisCycle = false;
+    Tick retryAfter = 0;
+    DebugId debugId;
+};
+
+using CompletionObserveReq = CompletionQueryReq;
+
+struct CompletionRecycleResp
+{
+    LpuRespHeader header;
+    LpuStatus status = LpuStatus::Reject;
+    uint16_t recycledSlot = 0;
+    LpuErrorCode error = LpuErrorCode::None;
+    DebugId debugId;
+};
+
+struct CompletionWaitReq
+{
+    LpuReqHeader header;
+    Token token;
+};
+
+using CompletionWaitResp = CompletionQueryResp;
+
+struct CompletionTokenSnapshot
+{
+    bool valid = false;
+    uint16_t slot = 0;
+    uint16_t epoch = 0;
+    uint8_t state = 0;
+    CompletionEngine engine = CompletionEngine::Invalid;
+    LpuErrorCode errcode = LpuErrorCode::None;
+    DebugId debugId;
+};
+
+class CompletionTable : public LpuClockedModule
+{
+  public:
+    CompletionTable(
+        const std::string &name, uint64_t entries,
+        statistics::Group *stats_parent);
+
+    CompletionReserveResp reserveAccept(const CompletionReserveReq &req);
+    CompletionCommitAcceptResp commitAccept(
+        const CompletionCommitAcceptReq &req);
+    CompletionAbortAcceptResp abortAccept(
+        const CompletionAbortAcceptReq &req);
+    CompletionUpdateResp tryUpdate(const CompletionUpdateReq &req);
+    CompletionQueryResp query(const CompletionQueryReq &req);
+    CompletionWaitResp wait(const CompletionWaitReq &req);
+    CompletionRecycleResp tryRecycleObserved(const Token &token);
+    CompletionTokenSnapshot peekToken(const Token &token) const;
+
+    void evaluate() override;
+    void commitTick() override;
+    DrainState drain() override;
+    void serialize(CheckpointOut &cp) const override;
+    void unserialize(CheckpointIn &cp) override;
+
+  private:
+    enum class SlotState : uint8_t
+    {
+        Free,
+        ReservedNonVisible,
+        AllocatedBusy,
+        ExecDone,
+        VisDoneDoneOk,
+        VisDoneDoneErr,
+        Observed,
+        Reusable
+    };
+
+    struct CompletionSlot
+    {
+        SlotState state = SlotState::Free;
+        uint16_t epoch = 0;
+        CompletionEngine engine = CompletionEngine::Invalid;
+        uint8_t flags = 0;
+        TfeAcceptId acceptId = 0;
+        RobKey robKey;
+        bool valid = false;
+        bool observed = false;
+        LpuErrorCode errcode = LpuErrorCode::None;
+        uint64_t resourceMask = 0;
+        uint64_t rangeDigest = 0;
+        Tick allocateTick = 0;
+        Tick execDoneTick = 0;
+        Tick visDoneTick = 0;
+        Tick observedTick = 0;
+        DebugId debugId;
+    };
+
+    struct TerrMirrorEvent
+    {
+        ThreadID tid = InvalidThreadID;
+        Token token;
+        LpuErrorCode errcode = LpuErrorCode::None;
+        DebugId debugId;
+        Tick cycle = 0;
+    };
+
+    struct CompletionStats : public statistics::Group
+    {
+        explicit CompletionStats(statistics::Group *parent);
+
+        statistics::Scalar reserveAccepted;
+        statistics::Scalar tokensCommitted;
+        statistics::Scalar aborts;
+        statistics::Scalar queryBusy;
+        statistics::Scalar queryDoneOk;
+        statistics::Scalar queryDoneErr;
+        statistics::Scalar waitBusy;
+        statistics::Scalar staleTokenRejects;
+        statistics::Scalar terrMirrorEvents;
+        statistics::Scalar terrMirrorSuppressed;
+    };
+
+    CompletionReserveResp rejectReserve(
+        const CompletionReserveReq &req, LpuErrorCode error) const;
+    CompletionQueryResp rejectToken(
+        const LpuReqHeader &header, Token token) const;
+    CompletionSlot *findLiveSlot(Token token);
+    const CompletionSlot *findLiveSlot(Token token) const;
+    CompletionReservation makeReservation(
+        uint16_t slot, const CompletionReserveReq &req) const;
+    bool reservationMatches(
+        const CompletionSlot &slot,
+        const CompletionReservation &reservation) const;
+    void returnSlotToFree(uint16_t slot);
+    void markObserved(CompletionSlot &slot, CompletionQueryResp &resp);
+    void rebuildFreeFifo();
+
+    std::string tableName;
+    std::vector<CompletionSlot> slots;
+    std::deque<uint16_t> freeFifo;
+    std::deque<TerrMirrorEvent> terrMirrorQueue;
+    bool terrStickyPending = false;
+    CompletionStats stats;
+};
+
+} // namespace gem5::lpu
+
+#endif // __LPU_STATE_COMPLETION_TABLE_HH__

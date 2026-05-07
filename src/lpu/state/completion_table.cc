@@ -1,0 +1,808 @@
+#include "lpu/state/completion_table.hh"
+
+#include <algorithm>
+#include <limits>
+
+#include "base/logging.hh"
+#include "sim/core.hh"
+#include "sim/serialize.hh"
+
+namespace gem5::lpu
+{
+
+namespace
+{
+
+constexpr uint8_t doneOkIsaState = 1;
+constexpr uint8_t doneErrIsaState = 2;
+
+Token
+makeToken(CompletionEngine engine, uint16_t slot, uint16_t epoch,
+          uint8_t flags)
+{
+    return Token{encodeToken(TokenBits{engine, slot, epoch, flags, 0})};
+}
+
+} // namespace
+
+CompletionTable::CompletionStats::CompletionStats(statistics::Group *parent)
+    : statistics::Group(parent, "completion"),
+      ADD_STAT(reserveAccepted, statistics::units::Count::get(),
+               "CompletionTable provisional reservations accepted"),
+      ADD_STAT(tokensCommitted, statistics::units::Count::get(),
+               "CompletionTable tokens published after TFE accept commit"),
+      ADD_STAT(aborts, statistics::units::Count::get(),
+               "CompletionTable provisional reservations aborted"),
+      ADD_STAT(queryBusy, statistics::units::Count::get(),
+               "CompletionTable tquery busy observations"),
+      ADD_STAT(queryDoneOk, statistics::units::Count::get(),
+               "CompletionTable done_ok observations"),
+      ADD_STAT(queryDoneErr, statistics::units::Count::get(),
+               "CompletionTable done_err observations"),
+      ADD_STAT(waitBusy, statistics::units::Count::get(),
+               "CompletionTable twait busy stalls"),
+      ADD_STAT(staleTokenRejects, statistics::units::Count::get(),
+               "CompletionTable stale, invalid, or foreign token rejects"),
+      ADD_STAT(terrMirrorEvents, statistics::units::Count::get(),
+               "CompletionTable async error mirror events emitted"),
+      ADD_STAT(terrMirrorSuppressed, statistics::units::Count::get(),
+               "CompletionTable async error mirror events suppressed")
+{
+}
+
+CompletionTable::CompletionTable(
+    const std::string &name, uint64_t entries, statistics::Group *stats_parent)
+    : tableName(name),
+      slots(entries),
+      stats(stats_parent)
+{
+    fatal_if(entries < 2 || entries > std::numeric_limits<uint16_t>::max(),
+             "%s requires 2..65535 token slots, got %llu\n",
+             tableName.c_str(), static_cast<unsigned long long>(entries));
+
+    slots[0].epoch = 0;
+    for (uint64_t i = 1; i < slots.size(); ++i) {
+        slots[i].epoch = 1;
+        freeFifo.push_back(static_cast<uint16_t>(i));
+    }
+}
+
+CompletionReserveResp
+CompletionTable::rejectReserve(
+    const CompletionReserveReq &req, LpuErrorCode error) const
+{
+    CompletionReserveResp resp;
+    resp.header.sourceModule = "CompletionTable";
+    resp.header.destModule = req.header.sourceModule;
+    resp.header.status = LpuStatus::Reject;
+    resp.header.error = error;
+    resp.header.tid = req.header.tid;
+    resp.header.seqNum = req.header.seqNum;
+    resp.header.debugId = req.header.debugId;
+    resp.status = LpuStatus::Reject;
+    resp.error = error;
+    resp.debugId = req.header.debugId;
+    return resp;
+}
+
+CompletionQueryResp
+CompletionTable::rejectToken(const LpuReqHeader &header, Token token) const
+{
+    CompletionQueryResp resp;
+    resp.header.sourceModule = "CompletionTable";
+    resp.header.destModule = header.sourceModule;
+    resp.header.status = LpuStatus::Reject;
+    resp.header.error = LpuErrorCode::StaleToken;
+    resp.header.tid = header.tid;
+    resp.header.seqNum = header.seqNum;
+    resp.header.debugId = header.debugId;
+    resp.status = LpuStatus::Reject;
+    resp.errcode = LpuErrorCode::StaleToken;
+    resp.debugId = header.debugId;
+    return resp;
+}
+
+CompletionTable::CompletionSlot *
+CompletionTable::findLiveSlot(Token token)
+{
+    const TokenBits parts = decodeToken(token);
+    if (!token.validBits() || parts.slot == 0 || parts.slot >= slots.size() ||
+        parts.epoch == 0 || parts.engine == CompletionEngine::Invalid) {
+        return nullptr;
+    }
+
+    auto &slot = slots[parts.slot];
+    if (slot.epoch != parts.epoch || slot.engine != parts.engine ||
+        slot.state == SlotState::Free || slot.state == SlotState::Reusable) {
+        return nullptr;
+    }
+    return &slot;
+}
+
+const CompletionTable::CompletionSlot *
+CompletionTable::findLiveSlot(Token token) const
+{
+    return const_cast<CompletionTable *>(this)->findLiveSlot(token);
+}
+
+CompletionReservation
+CompletionTable::makeReservation(
+    uint16_t slot_index, const CompletionReserveReq &req) const
+{
+    const auto &slot = slots[slot_index];
+    CompletionReservation reservation;
+    reservation.acceptId = req.acceptId;
+    reservation.provisionalToken =
+        makeToken(req.engine, slot_index, slot.epoch, req.tokenFlags);
+    reservation.slot = slot_index;
+    reservation.epoch = slot.epoch;
+    reservation.engine = req.engine;
+    reservation.resourceMask = req.resourceMask;
+    reservation.rangeDigest = req.rangeDigest;
+    reservation.state = TfeReservationState::Reserved;
+    reservation.debugId = req.header.debugId;
+    reservation.debugId.tokenBits = reservation.provisionalToken.bits;
+    return reservation;
+}
+
+bool
+CompletionTable::reservationMatches(
+    const CompletionSlot &slot,
+    const CompletionReservation &reservation) const
+{
+    return slot.acceptId == reservation.acceptId &&
+        slot.epoch == reservation.epoch &&
+        slot.engine == reservation.engine &&
+        slot.resourceMask == reservation.resourceMask &&
+        slot.rangeDigest == reservation.rangeDigest &&
+        reservation.provisionalToken.bits ==
+            makeToken(slot.engine, reservation.slot, slot.epoch,
+                      slot.flags).bits;
+}
+
+void
+CompletionTable::returnSlotToFree(uint16_t slot_index)
+{
+    auto &slot = slots[slot_index];
+    const auto epoch = slot.epoch;
+    slot = CompletionSlot{};
+    slot.epoch = epoch;
+    freeFifo.push_back(slot_index);
+}
+
+CompletionReserveResp
+CompletionTable::reserveAccept(const CompletionReserveReq &req)
+{
+    if (req.acceptId == 0 || req.engine == CompletionEngine::Invalid) {
+        return rejectReserve(req, LpuErrorCode::InternalInvariant);
+    }
+
+    for (uint16_t slot_index = 1; slot_index < slots.size(); ++slot_index) {
+        const auto &slot = slots[slot_index];
+        if (slot.state == SlotState::ReservedNonVisible &&
+            slot.acceptId == req.acceptId && slot.robKey == req.robKey) {
+            CompletionReserveResp resp;
+            resp.header.sourceModule = "CompletionTable";
+            resp.header.destModule = req.header.sourceModule;
+            resp.header.status = LpuStatus::Accept;
+            resp.header.tid = req.header.tid;
+            resp.header.seqNum = req.header.seqNum;
+            resp.header.debugId = slot.debugId;
+            resp.status = LpuStatus::Accept;
+            resp.reservation = makeReservation(slot_index, req);
+            resp.debugId = slot.debugId;
+            return resp;
+        }
+    }
+
+    if (freeFifo.empty()) {
+        CompletionReserveResp resp;
+        resp.header.sourceModule = "CompletionTable";
+        resp.header.destModule = req.header.sourceModule;
+        resp.header.status = LpuStatus::Stall;
+        resp.header.backpressure = LpuBackpressureClass::QueueFull;
+        resp.header.tid = req.header.tid;
+        resp.header.seqNum = req.header.seqNum;
+        resp.status = LpuStatus::Stall;
+        resp.retryAfter = curTick() + 1;
+        return resp;
+    }
+
+    const uint16_t slot_index = freeFifo.front();
+    freeFifo.pop_front();
+    auto &slot = slots[slot_index];
+    slot.state = SlotState::ReservedNonVisible;
+    slot.engine = req.engine;
+    slot.flags = req.tokenFlags;
+    slot.acceptId = req.acceptId;
+    slot.robKey = req.robKey;
+    slot.resourceMask = req.resourceMask;
+    slot.rangeDigest = req.rangeDigest;
+    slot.debugId = req.header.debugId;
+
+    CompletionReserveResp resp;
+    resp.header.sourceModule = "CompletionTable";
+    resp.header.destModule = req.header.sourceModule;
+    resp.header.status = LpuStatus::Accept;
+    resp.header.tid = req.header.tid;
+    resp.header.seqNum = req.header.seqNum;
+    resp.reservation = makeReservation(slot_index, req);
+    slot.debugId = resp.reservation.debugId;
+    resp.header.debugId = slot.debugId;
+    resp.status = LpuStatus::Accept;
+    resp.debugId = slot.debugId;
+    ++stats.reserveAccepted;
+    return resp;
+}
+
+CompletionCommitAcceptResp
+CompletionTable::commitAccept(const CompletionCommitAcceptReq &req)
+{
+    CompletionCommitAcceptResp resp;
+    resp.header.sourceModule = "CompletionTable";
+    resp.header.destModule = req.header.sourceModule;
+    resp.header.tid = req.header.tid;
+    resp.header.seqNum = req.header.seqNum;
+    resp.header.debugId = req.debugId;
+    resp.debugId = req.debugId;
+
+    if (!req.downstreamReservationsCommitted ||
+        req.reservation.slot == 0 || req.reservation.slot >= slots.size()) {
+        resp.header.status = LpuStatus::Reject;
+        resp.header.error = LpuErrorCode::InternalInvariant;
+        resp.error = LpuErrorCode::InternalInvariant;
+        return resp;
+    }
+
+    auto &slot = slots[req.reservation.slot];
+    if (slot.state != SlotState::ReservedNonVisible ||
+        !reservationMatches(slot, req.reservation) ||
+        req.provisionalToken.bits != req.reservation.provisionalToken.bits) {
+        resp.header.status = LpuStatus::Reject;
+        resp.header.error = LpuErrorCode::InternalInvariant;
+        resp.error = LpuErrorCode::InternalInvariant;
+        return resp;
+    }
+
+    slot.state = SlotState::AllocatedBusy;
+    slot.valid = true;
+    slot.allocateTick = curTick();
+    slot.debugId.tokenBits = req.provisionalToken.bits;
+
+    resp.header.status = LpuStatus::Accept;
+    resp.header.debugId = slot.debugId;
+    resp.status = LpuStatus::Accept;
+    resp.publishedToken = req.provisionalToken;
+    resp.debugId = slot.debugId;
+    ++stats.tokensCommitted;
+    return resp;
+}
+
+CompletionAbortAcceptResp
+CompletionTable::abortAccept(const CompletionAbortAcceptReq &req)
+{
+    CompletionAbortAcceptResp resp;
+    resp.header.sourceModule = "CompletionTable";
+    resp.header.destModule = req.header.sourceModule;
+    resp.header.status = LpuStatus::Accept;
+    resp.header.tid = req.header.tid;
+    resp.header.seqNum = req.header.seqNum;
+    resp.header.debugId = req.debugId;
+    resp.status = LpuStatus::Accept;
+    resp.debugId = req.debugId;
+
+    if (req.reservation.slot != 0 && req.reservation.slot < slots.size()) {
+        auto &slot = slots[req.reservation.slot];
+        if (slot.state == SlotState::ReservedNonVisible &&
+            reservationMatches(slot, req.reservation)) {
+            returnSlotToFree(req.reservation.slot);
+            resp.returnedSlot = req.reservation.slot;
+            ++stats.aborts;
+        }
+    }
+    return resp;
+}
+
+CompletionUpdateResp
+CompletionTable::tryUpdate(const CompletionUpdateReq &req)
+{
+    CompletionUpdateResp resp;
+    resp.header.sourceModule = "CompletionTable";
+    resp.header.destModule = req.header.sourceModule;
+    resp.header.tid = req.header.tid;
+    resp.header.seqNum = req.header.seqNum;
+    resp.header.debugId = req.header.debugId;
+    resp.debugId = req.header.debugId;
+
+    auto *slot = findLiveSlot(req.token);
+    if (slot == nullptr || slot->state == SlotState::ReservedNonVisible) {
+        resp.header.status = LpuStatus::Reject;
+        resp.header.error = LpuErrorCode::StaleToken;
+        resp.status = LpuStatus::Reject;
+        resp.error = LpuErrorCode::StaleToken;
+        ++stats.staleTokenRejects;
+        return resp;
+    }
+
+    switch (req.kind) {
+      case CompletionUpdateKind::ExecDone:
+        if (slot->state == SlotState::AllocatedBusy) {
+            slot->state = SlotState::ExecDone;
+            slot->execDoneTick = curTick();
+        }
+        break;
+      case CompletionUpdateKind::VisDoneOk:
+        if (slot->state == SlotState::AllocatedBusy ||
+            slot->state == SlotState::ExecDone) {
+            slot->state = SlotState::VisDoneDoneOk;
+            slot->visDoneTick = curTick();
+        }
+        break;
+      case CompletionUpdateKind::RuntimeErrorPendingVis:
+      case CompletionUpdateKind::VisDoneErr:
+        if (slot->state == SlotState::AllocatedBusy ||
+            slot->state == SlotState::ExecDone) {
+            slot->state = SlotState::VisDoneDoneErr;
+            slot->errcode = req.errcode == LpuErrorCode::None ?
+                LpuErrorCode::AsyncRuntimeFault : req.errcode;
+            slot->visDoneTick = curTick();
+            if (terrStickyPending) {
+                ++stats.terrMirrorSuppressed;
+            } else {
+                terrStickyPending = true;
+                terrMirrorQueue.push_back(TerrMirrorEvent{
+                    req.header.tid, req.token, slot->errcode,
+                    slot->debugId, curTick()});
+                ++stats.terrMirrorEvents;
+            }
+        }
+        break;
+      case CompletionUpdateKind::ReleaseAck:
+        slot->resourceMask &= ~req.releaseMask;
+        break;
+    }
+
+    resp.header.status = LpuStatus::Accept;
+    resp.status = LpuStatus::Accept;
+    return resp;
+}
+
+void
+CompletionTable::markObserved(CompletionSlot &slot, CompletionQueryResp &resp)
+{
+    if (!slot.observed) {
+        slot.observed = true;
+        slot.observedTick = curTick();
+        slot.state = SlotState::Observed;
+        resp.observedThisCycle = true;
+    }
+}
+
+CompletionQueryResp
+CompletionTable::query(const CompletionQueryReq &req)
+{
+    auto *slot = findLiveSlot(req.token);
+    if (slot == nullptr || slot->state == SlotState::ReservedNonVisible) {
+        ++stats.staleTokenRejects;
+        return rejectToken(req.header, req.token);
+    }
+
+    CompletionQueryResp resp;
+    resp.header.sourceModule = "CompletionTable";
+    resp.header.destModule = req.header.sourceModule;
+    resp.header.tid = req.header.tid;
+    resp.header.seqNum = req.header.seqNum;
+    resp.header.debugId = slot->debugId;
+    resp.debugId = slot->debugId;
+
+    if (slot->state == SlotState::AllocatedBusy ||
+        slot->state == SlotState::ExecDone) {
+        resp.header.status = LpuStatus::Accept;
+        resp.status = LpuStatus::Accept;
+        resp.isaStateBits = 0;
+        ++stats.queryBusy;
+        return resp;
+    }
+
+    if (slot->state == SlotState::VisDoneDoneOk) {
+        resp.header.status = LpuStatus::DoneOk;
+        resp.status = LpuStatus::DoneOk;
+        resp.isaStateBits = doneOkIsaState;
+        resp.terminalVisible = true;
+        if (req.observeTerminal) {
+            markObserved(*slot, resp);
+        }
+        ++stats.queryDoneOk;
+        return resp;
+    }
+
+    if (slot->state == SlotState::VisDoneDoneErr) {
+        resp.header.status = LpuStatus::DoneErr;
+        resp.header.error = slot->errcode;
+        resp.status = LpuStatus::DoneErr;
+        resp.isaStateBits = doneErrIsaState;
+        resp.errcode = slot->errcode;
+        resp.terminalVisible = true;
+        if (req.observeTerminal) {
+            markObserved(*slot, resp);
+        }
+        ++stats.queryDoneErr;
+        return resp;
+    }
+
+    ++stats.staleTokenRejects;
+    return rejectToken(req.header, req.token);
+}
+
+CompletionWaitResp
+CompletionTable::wait(const CompletionWaitReq &req)
+{
+    CompletionQueryReq query_req;
+    query_req.header = req.header;
+    query_req.token = req.token;
+    query_req.observeTerminal = true;
+    auto resp = query(query_req);
+    if (resp.status == LpuStatus::Accept && !resp.terminalVisible) {
+        resp.header.status = LpuStatus::Stall;
+        resp.header.backpressure = LpuBackpressureClass::CreditUnavailable;
+        resp.status = LpuStatus::Stall;
+        resp.retryAfter = curTick() + 1;
+        ++stats.waitBusy;
+    }
+    return resp;
+}
+
+CompletionRecycleResp
+CompletionTable::tryRecycleObserved(const Token &token)
+{
+    CompletionRecycleResp resp;
+    auto *slot = findLiveSlot(token);
+    if (slot == nullptr || slot->state != SlotState::Observed ||
+        slot->resourceMask != 0) {
+        resp.status = LpuStatus::Reject;
+        resp.error = LpuErrorCode::StaleToken;
+        return resp;
+    }
+
+    const TokenBits parts = decodeToken(token);
+    slot->state = SlotState::Reusable;
+    slot->epoch++;
+    returnSlotToFree(parts.slot);
+    resp.status = LpuStatus::Accept;
+    resp.recycledSlot = parts.slot;
+    return resp;
+}
+
+CompletionTokenSnapshot
+CompletionTable::peekToken(const Token &token) const
+{
+    CompletionTokenSnapshot snapshot;
+    const TokenBits parts = decodeToken(token);
+    const auto *slot = findLiveSlot(token);
+    if (slot == nullptr) {
+        return snapshot;
+    }
+    snapshot.valid = true;
+    snapshot.slot = parts.slot;
+    snapshot.epoch = parts.epoch;
+    snapshot.state = static_cast<uint8_t>(slot->state);
+    snapshot.engine = slot->engine;
+    snapshot.errcode = slot->errcode;
+    snapshot.debugId = slot->debugId;
+    return snapshot;
+}
+
+void
+CompletionTable::evaluate()
+{
+}
+
+void
+CompletionTable::commitTick()
+{
+}
+
+DrainState
+CompletionTable::drain()
+{
+    for (const auto &slot : slots) {
+        if (slot.state == SlotState::ReservedNonVisible) {
+            return DrainState::Draining;
+        }
+    }
+    return DrainState::Drained;
+}
+
+void
+CompletionTable::serialize(CheckpointOut &cp) const
+{
+    uint64_t completionSlotCount = slots.size();
+    std::vector<uint64_t> slotState;
+    std::vector<uint64_t> slotEpoch;
+    std::vector<uint64_t> slotEngine;
+    std::vector<uint64_t> slotFlags;
+    std::vector<uint64_t> slotAcceptId;
+    std::vector<uint64_t> slotRobTid;
+    std::vector<uint64_t> slotRobSeqNum;
+    std::vector<uint64_t> slotTid;
+    std::vector<uint64_t> slotSeqNum;
+    std::vector<uint64_t> slotDebugTokenBits;
+    std::vector<uint64_t> slotDebugDescriptorId;
+    std::vector<uint64_t> slotDebugModuleId;
+    std::vector<uint64_t> slotValid;
+    std::vector<uint64_t> slotObserved;
+    std::vector<uint64_t> slotErrcode;
+    std::vector<uint64_t> slotResourceMask;
+    std::vector<uint64_t> slotRangeDigest;
+    std::vector<uint64_t> slotAllocateTick;
+    std::vector<uint64_t> slotExecDoneTick;
+    std::vector<uint64_t> slotVisDoneTick;
+    std::vector<uint64_t> slotObservedTick;
+
+    for (const auto &slot : slots) {
+        slotState.push_back(static_cast<uint64_t>(slot.state));
+        slotEpoch.push_back(slot.epoch);
+        slotEngine.push_back(static_cast<uint64_t>(slot.engine));
+        slotFlags.push_back(slot.flags);
+        slotAcceptId.push_back(slot.acceptId);
+        slotRobTid.push_back(slot.robKey.tid);
+        slotRobSeqNum.push_back(slot.robKey.seqNum);
+        slotTid.push_back(slot.debugId.tid);
+        slotSeqNum.push_back(slot.debugId.seqNum);
+        slotDebugTokenBits.push_back(slot.debugId.tokenBits);
+        slotDebugDescriptorId.push_back(slot.debugId.descriptorId);
+        slotDebugModuleId.push_back(slot.debugId.moduleId);
+        slotValid.push_back(slot.valid);
+        slotObserved.push_back(slot.observed);
+        slotErrcode.push_back(static_cast<uint64_t>(slot.errcode));
+        slotResourceMask.push_back(slot.resourceMask);
+        slotRangeDigest.push_back(slot.rangeDigest);
+        slotAllocateTick.push_back(slot.allocateTick);
+        slotExecDoneTick.push_back(slot.execDoneTick);
+        slotVisDoneTick.push_back(slot.visDoneTick);
+        slotObservedTick.push_back(slot.observedTick);
+    }
+
+    std::vector<uint64_t> freeSlots;
+    for (auto slot : freeFifo) {
+        freeSlots.push_back(slot);
+    }
+
+    std::vector<uint64_t> terrMirrorTid;
+    std::vector<uint64_t> terrMirrorToken;
+    std::vector<uint64_t> terrMirrorErrcode;
+    std::vector<uint64_t> terrMirrorDebugTid;
+    std::vector<uint64_t> terrMirrorDebugSeqNum;
+    std::vector<uint64_t> terrMirrorDebugTokenBits;
+    std::vector<uint64_t> terrMirrorDebugDescriptorId;
+    std::vector<uint64_t> terrMirrorDebugModuleId;
+    std::vector<uint64_t> terrMirrorCycle;
+    for (const auto &event : terrMirrorQueue) {
+        terrMirrorTid.push_back(event.tid);
+        terrMirrorToken.push_back(event.token.bits);
+        terrMirrorErrcode.push_back(static_cast<uint64_t>(event.errcode));
+        terrMirrorDebugTid.push_back(event.debugId.tid);
+        terrMirrorDebugSeqNum.push_back(event.debugId.seqNum);
+        terrMirrorDebugTokenBits.push_back(event.debugId.tokenBits);
+        terrMirrorDebugDescriptorId.push_back(event.debugId.descriptorId);
+        terrMirrorDebugModuleId.push_back(event.debugId.moduleId);
+        terrMirrorCycle.push_back(event.cycle);
+    }
+
+    uint64_t terrSticky = terrStickyPending;
+    uint64_t terrMirrorCount = terrMirrorQueue.size();
+
+    paramOut(cp, "completionSlotCount", completionSlotCount);
+    arrayParamOut(cp, "completionSlotState", slotState);
+    arrayParamOut(cp, "completionSlotEpoch", slotEpoch);
+    arrayParamOut(cp, "completionSlotEngine", slotEngine);
+    arrayParamOut(cp, "completionSlotFlags", slotFlags);
+    arrayParamOut(cp, "completionSlotAcceptId", slotAcceptId);
+    arrayParamOut(cp, "completionSlotRobTid", slotRobTid);
+    arrayParamOut(cp, "completionSlotRobSeqNum", slotRobSeqNum);
+    arrayParamOut(cp, "completionSlotTid", slotTid);
+    arrayParamOut(cp, "completionSlotSeqNum", slotSeqNum);
+    arrayParamOut(cp, "completionSlotDebugTokenBits", slotDebugTokenBits);
+    arrayParamOut(cp, "completionSlotDebugDescriptorId",
+                  slotDebugDescriptorId);
+    arrayParamOut(cp, "completionSlotDebugModuleId", slotDebugModuleId);
+    arrayParamOut(cp, "completionSlotValid", slotValid);
+    arrayParamOut(cp, "completionSlotObserved", slotObserved);
+    arrayParamOut(cp, "completionSlotErrcode", slotErrcode);
+    arrayParamOut(cp, "completionSlotResourceMask", slotResourceMask);
+    arrayParamOut(cp, "completionSlotRangeDigest", slotRangeDigest);
+    arrayParamOut(cp, "completionSlotAllocateTick", slotAllocateTick);
+    arrayParamOut(cp, "completionSlotExecDoneTick", slotExecDoneTick);
+    arrayParamOut(cp, "completionSlotVisDoneTick", slotVisDoneTick);
+    arrayParamOut(cp, "completionSlotObservedTick", slotObservedTick);
+    arrayParamOut(cp, "completionFreeFifo", freeSlots);
+    paramOut(cp, "completionTerrStickyPending", terrSticky);
+    paramOut(cp, "completionTerrMirrorCount", terrMirrorCount);
+    arrayParamOut(cp, "completionTerrMirrorTid", terrMirrorTid);
+    arrayParamOut(cp, "completionTerrMirrorToken", terrMirrorToken);
+    arrayParamOut(cp, "completionTerrMirrorErrcode", terrMirrorErrcode);
+    arrayParamOut(cp, "completionTerrMirrorDebugTid", terrMirrorDebugTid);
+    arrayParamOut(cp, "completionTerrMirrorDebugSeqNum",
+                  terrMirrorDebugSeqNum);
+    arrayParamOut(cp, "completionTerrMirrorDebugTokenBits",
+                  terrMirrorDebugTokenBits);
+    arrayParamOut(cp, "completionTerrMirrorDebugDescriptorId",
+                  terrMirrorDebugDescriptorId);
+    arrayParamOut(cp, "completionTerrMirrorDebugModuleId",
+                  terrMirrorDebugModuleId);
+    arrayParamOut(cp, "completionTerrMirrorCycle", terrMirrorCycle);
+}
+
+void
+CompletionTable::unserialize(CheckpointIn &cp)
+{
+    uint64_t completionSlotCount = 0;
+    std::vector<uint64_t> slotState;
+    std::vector<uint64_t> slotEpoch;
+    std::vector<uint64_t> slotEngine;
+    std::vector<uint64_t> slotFlags;
+    std::vector<uint64_t> slotAcceptId;
+    std::vector<uint64_t> slotRobTid;
+    std::vector<uint64_t> slotRobSeqNum;
+    std::vector<uint64_t> slotTid;
+    std::vector<uint64_t> slotSeqNum;
+    std::vector<uint64_t> slotDebugTokenBits;
+    std::vector<uint64_t> slotDebugDescriptorId;
+    std::vector<uint64_t> slotDebugModuleId;
+    std::vector<uint64_t> slotValid;
+    std::vector<uint64_t> slotObserved;
+    std::vector<uint64_t> slotErrcode;
+    std::vector<uint64_t> slotResourceMask;
+    std::vector<uint64_t> slotRangeDigest;
+    std::vector<uint64_t> slotAllocateTick;
+    std::vector<uint64_t> slotExecDoneTick;
+    std::vector<uint64_t> slotVisDoneTick;
+    std::vector<uint64_t> slotObservedTick;
+    std::vector<uint64_t> freeSlots;
+    std::vector<uint64_t> terrMirrorTid;
+    std::vector<uint64_t> terrMirrorToken;
+    std::vector<uint64_t> terrMirrorErrcode;
+    std::vector<uint64_t> terrMirrorDebugTid;
+    std::vector<uint64_t> terrMirrorDebugSeqNum;
+    std::vector<uint64_t> terrMirrorDebugTokenBits;
+    std::vector<uint64_t> terrMirrorDebugDescriptorId;
+    std::vector<uint64_t> terrMirrorDebugModuleId;
+    std::vector<uint64_t> terrMirrorCycle;
+    uint64_t terrSticky = 0;
+    uint64_t terrMirrorCount = 0;
+
+    paramIn(cp, "completionSlotCount", completionSlotCount);
+    fatal_if(completionSlotCount != slots.size(),
+             "%s checkpoint has %llu slots, expected %llu\n",
+             tableName.c_str(),
+             static_cast<unsigned long long>(completionSlotCount),
+             static_cast<unsigned long long>(slots.size()));
+
+    arrayParamIn(cp, "completionSlotState", slotState);
+    arrayParamIn(cp, "completionSlotEpoch", slotEpoch);
+    arrayParamIn(cp, "completionSlotEngine", slotEngine);
+    arrayParamIn(cp, "completionSlotFlags", slotFlags);
+    arrayParamIn(cp, "completionSlotAcceptId", slotAcceptId);
+    arrayParamIn(cp, "completionSlotRobTid", slotRobTid);
+    arrayParamIn(cp, "completionSlotRobSeqNum", slotRobSeqNum);
+    arrayParamIn(cp, "completionSlotTid", slotTid);
+    arrayParamIn(cp, "completionSlotSeqNum", slotSeqNum);
+    arrayParamIn(cp, "completionSlotDebugTokenBits", slotDebugTokenBits);
+    arrayParamIn(cp, "completionSlotDebugDescriptorId",
+                 slotDebugDescriptorId);
+    arrayParamIn(cp, "completionSlotDebugModuleId", slotDebugModuleId);
+    arrayParamIn(cp, "completionSlotValid", slotValid);
+    arrayParamIn(cp, "completionSlotObserved", slotObserved);
+    arrayParamIn(cp, "completionSlotErrcode", slotErrcode);
+    arrayParamIn(cp, "completionSlotResourceMask", slotResourceMask);
+    arrayParamIn(cp, "completionSlotRangeDigest", slotRangeDigest);
+    arrayParamIn(cp, "completionSlotAllocateTick", slotAllocateTick);
+    arrayParamIn(cp, "completionSlotExecDoneTick", slotExecDoneTick);
+    arrayParamIn(cp, "completionSlotVisDoneTick", slotVisDoneTick);
+    arrayParamIn(cp, "completionSlotObservedTick", slotObservedTick);
+    arrayParamIn(cp, "completionFreeFifo", freeSlots);
+    paramIn(cp, "completionTerrStickyPending", terrSticky);
+    paramIn(cp, "completionTerrMirrorCount", terrMirrorCount);
+    arrayParamIn(cp, "completionTerrMirrorTid", terrMirrorTid);
+    arrayParamIn(cp, "completionTerrMirrorToken", terrMirrorToken);
+    arrayParamIn(cp, "completionTerrMirrorErrcode", terrMirrorErrcode);
+    arrayParamIn(cp, "completionTerrMirrorDebugTid", terrMirrorDebugTid);
+    arrayParamIn(cp, "completionTerrMirrorDebugSeqNum",
+                 terrMirrorDebugSeqNum);
+    arrayParamIn(cp, "completionTerrMirrorDebugTokenBits",
+                 terrMirrorDebugTokenBits);
+    arrayParamIn(cp, "completionTerrMirrorDebugDescriptorId",
+                 terrMirrorDebugDescriptorId);
+    arrayParamIn(cp, "completionTerrMirrorDebugModuleId",
+                 terrMirrorDebugModuleId);
+    arrayParamIn(cp, "completionTerrMirrorCycle", terrMirrorCycle);
+
+    const auto expected = slots.size();
+    fatal_if(slotState.size() != expected || slotEpoch.size() != expected ||
+             slotEngine.size() != expected || slotFlags.size() != expected ||
+             slotAcceptId.size() != expected || slotRobTid.size() != expected ||
+             slotRobSeqNum.size() != expected || slotTid.size() != expected ||
+             slotSeqNum.size() != expected ||
+             slotDebugTokenBits.size() != expected ||
+             slotDebugDescriptorId.size() != expected ||
+             slotDebugModuleId.size() != expected ||
+             slotValid.size() != expected || slotObserved.size() != expected ||
+             slotErrcode.size() != expected ||
+             slotResourceMask.size() != expected ||
+             slotRangeDigest.size() != expected ||
+             slotAllocateTick.size() != expected ||
+             slotExecDoneTick.size() != expected ||
+             slotVisDoneTick.size() != expected ||
+             slotObservedTick.size() != expected,
+             "%s checkpoint completion slot arrays have inconsistent sizes\n",
+             tableName.c_str());
+
+    for (std::size_t i = 0; i < slots.size(); ++i) {
+        auto &slot = slots[i];
+        slot.state = static_cast<SlotState>(slotState[i]);
+        slot.epoch = static_cast<uint16_t>(slotEpoch[i]);
+        slot.engine = static_cast<CompletionEngine>(slotEngine[i]);
+        slot.flags = static_cast<uint8_t>(slotFlags[i]);
+        slot.acceptId = slotAcceptId[i];
+        slot.robKey.tid = static_cast<ThreadID>(slotRobTid[i]);
+        slot.robKey.seqNum = static_cast<InstSeqNum>(slotRobSeqNum[i]);
+        slot.debugId.tid = static_cast<ThreadID>(slotTid[i]);
+        slot.debugId.seqNum = static_cast<InstSeqNum>(slotSeqNum[i]);
+        slot.debugId.tokenBits = slotDebugTokenBits[i];
+        slot.debugId.descriptorId = slotDebugDescriptorId[i];
+        slot.debugId.moduleId = static_cast<uint32_t>(slotDebugModuleId[i]);
+        slot.valid = slotValid[i] != 0;
+        slot.observed = slotObserved[i] != 0;
+        slot.errcode = static_cast<LpuErrorCode>(slotErrcode[i]);
+        slot.resourceMask = slotResourceMask[i];
+        slot.rangeDigest = slotRangeDigest[i];
+        slot.allocateTick = slotAllocateTick[i];
+        slot.execDoneTick = slotExecDoneTick[i];
+        slot.visDoneTick = slotVisDoneTick[i];
+        slot.observedTick = slotObservedTick[i];
+        if (slot.debugId.tokenBits == 0) {
+            slot.debugId.tokenBits = makeToken(
+                slot.engine, static_cast<uint16_t>(i), slot.epoch,
+                slot.flags).bits;
+        }
+    }
+
+    freeFifo.clear();
+    for (auto slot : freeSlots) {
+        fatal_if(slot == 0 || slot >= slots.size() ||
+                 slots[slot].state != SlotState::Free,
+                 "%s checkpoint free FIFO contains invalid slot %llu\n",
+                 tableName.c_str(), static_cast<unsigned long long>(slot));
+        freeFifo.push_back(static_cast<uint16_t>(slot));
+    }
+    terrStickyPending = terrSticky != 0;
+    terrMirrorQueue.clear();
+    fatal_if(terrMirrorTid.size() != terrMirrorCount ||
+             terrMirrorToken.size() != terrMirrorCount ||
+             terrMirrorErrcode.size() != terrMirrorCount ||
+             terrMirrorDebugTid.size() != terrMirrorCount ||
+             terrMirrorDebugSeqNum.size() != terrMirrorCount ||
+             terrMirrorDebugTokenBits.size() != terrMirrorCount ||
+             terrMirrorDebugDescriptorId.size() != terrMirrorCount ||
+             terrMirrorDebugModuleId.size() != terrMirrorCount ||
+             terrMirrorCycle.size() != terrMirrorCount,
+             "%s checkpoint terr mirror arrays have inconsistent sizes\n",
+             tableName.c_str());
+    for (uint64_t i = 0; i < terrMirrorCount; ++i) {
+        TerrMirrorEvent event;
+        event.tid = static_cast<ThreadID>(terrMirrorTid[i]);
+        event.token.bits = terrMirrorToken[i];
+        event.errcode = static_cast<LpuErrorCode>(terrMirrorErrcode[i]);
+        event.debugId.tid = static_cast<ThreadID>(terrMirrorDebugTid[i]);
+        event.debugId.seqNum =
+            static_cast<InstSeqNum>(terrMirrorDebugSeqNum[i]);
+        event.debugId.tokenBits = terrMirrorDebugTokenBits[i];
+        event.debugId.descriptorId = terrMirrorDebugDescriptorId[i];
+        event.debugId.moduleId =
+            static_cast<uint32_t>(terrMirrorDebugModuleId[i]);
+        event.cycle = terrMirrorCycle[i];
+        terrMirrorQueue.push_back(event);
+    }
+}
+
+} // namespace gem5::lpu
