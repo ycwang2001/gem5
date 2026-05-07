@@ -802,7 +802,7 @@ def validate_pr1_xtm_bridge(repo_root: Path, failures) -> None:
     if bridge_cc:
         text = read_text(bridge_cc)
         for marker in ("owner.stats.o3.xtmIssued", "XtmOpcode::Twait",
-                       "XtmO3Result::RetryLater", "XtmO3Result::Completed",
+                       "XtmO3Result::RetryLater",
                        "XtmO3Result::SyncFault"):
             if marker not in text:
                 add_failure(
