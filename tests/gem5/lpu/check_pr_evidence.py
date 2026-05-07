@@ -978,9 +978,9 @@ def validate_pr1_xtm_bridge(repo_root: Path, failures) -> None:
                 {"xtmIssued": "0", "xtmAccepted": "0", "xtmRetries": "0"},
             ),
             (
-                "accepted_tfence_desc_survives_younger_squash",
-                "accepted-younger-squash",
-                "accepted-tfence-younger-squash-ok",
+                "accepted_launch_survives_younger_squash",
+                "accepted-launch-younger-squash",
+                "accepted-launch-younger-squash-ok",
                 {"xtmIssued": "1", "xtmAccepted": "1", "xtmRetries": "0"},
             ),
             (

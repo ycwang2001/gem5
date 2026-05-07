@@ -54,6 +54,18 @@ xtmTmmaLaunch(uint64_t descriptor)
         : "memory");
 }
 
+static inline uint64_t
+xtmTcp(uint64_t descriptor)
+{
+    uint64_t rd = 0;
+    asm volatile(
+        ".insn r 0x0b, 0x1, 0x09, %0, %1, x0"
+        : "=r"(rd)
+        : "r"(descriptor)
+        : "memory");
+    return rd;
+}
+
 static inline void
 xtmTfree(uint64_t taddr)
 {
@@ -163,6 +175,27 @@ runWrongPathTfenceDesc(void)
 }
 
 static int
+runAcceptedLaunchYoungerSquash(void)
+{
+    volatile int gate = 0;
+    uint64_t token = xtmTcp(0);
+
+    if (token != 1) {
+        return 13;
+    }
+    if (!gate) {
+        goto skip_younger;
+    }
+
+    (void)xtmTalloc(1);
+    return 14;
+
+  skip_younger:
+    emitMsg("accepted-launch-younger-squash-ok\n");
+    return 0;
+}
+
+static int
 runAcceptedTfenceDescYoungerSquash(void)
 {
     volatile int gate = 0;
@@ -243,6 +276,9 @@ main(int argc, char **argv)
     }
     if (strcmp(mode, "accepted-talloc-younger-squash") == 0) {
         return runAcceptedTallocYoungerSquash();
+    }
+    if (strcmp(mode, "accepted-launch-younger-squash") == 0) {
+        return runAcceptedLaunchYoungerSquash();
     }
     if (strcmp(mode, "syncfault") == 0) {
         return runReservedSyncFault();

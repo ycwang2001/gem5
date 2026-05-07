@@ -283,6 +283,42 @@ gem5_verify_config(
 )
 
 gem5_verify_config(
+    name="accepted_launch_survives_younger_squash",
+    fixtures=(XTM_PROGRAM,),
+    verifiers=(
+        MatchGuestOutput(
+            re.compile(r"accepted-launch-younger-squash-ok"),
+            match_stderr=False,
+            match_stdout=True,
+        ),
+        MatchExitOutput(
+            re.compile(
+                r"Exiting @ tick [0-9]+ because "
+                r"exiting with last active thread context"
+            ),
+            match_stderr=False,
+            match_stdout=True,
+        ),
+        lpu_o3_stat("xtmIssued", "1"),
+        lpu_o3_stat("xtmAccepted", "1"),
+        lpu_o3_stat("xtmRetries", "0"),
+    ),
+    config=CONFIG_PATH,
+    config_args=[
+        "--binary",
+        XTM_PROGRAM_PATH,
+        "--binary-args",
+        "accepted-launch-younger-squash",
+        "--max-tick",
+        "500000000",
+    ],
+    valid_isas=(constants.riscv_tag,),
+    valid_variants=(constants.opt_tag,),
+    valid_hosts=constants.supported_hosts,
+    length=constants.quick_tag,
+)
+
+gem5_verify_config(
     name="accepted_talloc_survives_younger_squash",
     fixtures=(XTM_PROGRAM,),
     verifiers=(

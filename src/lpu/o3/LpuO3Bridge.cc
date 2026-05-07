@@ -214,6 +214,18 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
             return response;
         }
 
+      case XtmOpcode::Tcp:
+        ++owner.stats.o3.xtmAccepted;
+        DPRINTF(LpuO3,
+                "XTM tcp PR1 shell accepted with synthetic token "
+                "[tid:%u] [sn:%llu]\n",
+                cmd.tid, cmd.seqNum);
+        {
+            auto response = completed(1, true);
+            recordAccepted(cmd, response);
+            return response;
+        }
+
       case XtmOpcode::Twait:
         ++owner.stats.o3.xtmRetries;
         ++owner.stats.o3.commitStallAccept;
@@ -225,7 +237,6 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
         return retryLater(XtmCommitStallReason::TokenBusy);
 
       case XtmOpcode::Tdma:
-      case XtmOpcode::Tcp:
       case XtmOpcode::TmmaLaunch:
       case XtmOpcode::Tld:
       case XtmOpcode::Tst:
