@@ -1385,6 +1385,7 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
             "TfeAcceptBundle",
             "TcpQueueReservation",
             "CompletionReservation",
+            "TfeReservationState",
             "acceptTcp",
         ):
             if marker not in text:
@@ -1402,6 +1403,64 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
             "missing TensorFrontEnd owner header",
         )
 
+    tfe_sconscript = repo_root / "src" / "lpu" / "frontend" / "SConscript"
+    if tfe_sconscript.is_file():
+        text = read_text(tfe_sconscript)
+        if "Source('TensorFrontEnd.cc')" not in text:
+            add_failure(
+                failures,
+                "pr2-evidence",
+                "src/lpu/frontend/SConscript",
+                "missing TensorFrontEnd source build rule",
+            )
+    else:
+        add_failure(
+            failures,
+            "pr2-evidence",
+            "src/lpu/frontend/SConscript",
+            "missing TensorFrontEnd frontend SConscript",
+        )
+
+    root_sconstruct = repo_root / "SConstruct"
+    if root_sconstruct.is_file():
+        text = read_text(root_sconstruct)
+        if "SConscript('src/SConscript'" not in text:
+            add_failure(
+                failures,
+                "pr2-evidence",
+                "SConstruct",
+                "missing root handoff into src/SConscript",
+            )
+    else:
+        add_failure(
+            failures,
+            "pr2-evidence",
+            "SConstruct",
+            "missing gem5 root SConstruct",
+        )
+
+    src_sconscript = repo_root / "src" / "SConscript"
+    if src_sconscript.is_file():
+        text = read_text(src_sconscript)
+        for marker in (
+            "os.walk(base_dir",
+            "if 'SConscript' in files:",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr2-evidence",
+                    "src/SConscript",
+                    f"missing recursive build-graph marker {marker}",
+                )
+    else:
+        add_failure(
+            failures,
+            "pr2-evidence",
+            "src/SConscript",
+            "missing src build-graph root SConscript",
+        )
+
     tfe_cc = repo_root / "src" / "lpu" / "frontend" / "TensorFrontEnd.cc"
     if tfe_cc.is_file():
         text = read_text(tfe_cc)
@@ -1411,8 +1470,10 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
             "completionTable.abortAccept",
             "reserveTcpQueue",
             "commitTcpQueueReservation",
+            "releaseTcpQueueReservation",
+            "abortTcpQueueReservation",
             "bundle.downstreamReservationsCommitted()",
-            "T5 commits PR2 TCP queue reservation bundle",
+            "T5 commits minimal TCP accept bundle",
         ):
             if marker not in text:
                 add_failure(
