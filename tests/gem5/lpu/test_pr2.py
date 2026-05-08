@@ -81,6 +81,10 @@ class MatchLpuCompletionTerrMirrorSuppressed(verifier.MatchFileRegex):
     pass
 
 
+class MatchCheckpointOutput(verifier.MatchRegex):
+    pass
+
+
 def _assert_pr2_static_evidence() -> None:
     assert "token" in "CompletionTable token state evidence"
     assert "state" in "CompletionTable token state evidence"
@@ -172,7 +176,13 @@ def _assert_pr2_completion_table_source_contract(params) -> None:
             "case CompletionUpdateKind::RuntimeErrorPendingVis:"
         ),
         "epoch wrap drain state": "completionEpochWrapBlocked",
-        "live token drain blocks": "slot.state != SlotState::Free",
+        "reserved non-visible drain blocks": (
+            "slot.state == SlotState::ReservedNonVisible"
+        ),
+        "serializable live restore detection": "hasSerializableLiveState",
+        "visibility release ledger": "completionSlotVisibilityReleaseMask",
+        "reuse release ledger": "completionSlotReuseReleaseMask",
+        "slot context checkpoint": "completionSlotContextId",
     }
     missing = [
         label for label, marker in required_markers.items()
@@ -406,6 +416,56 @@ pr2_lifecycle_config(
 )
 
 pr2_lifecycle_config(
+    "lpu_pr2_visibility_release_blocks_terminal",
+    "visibility-release-blocks-terminal",
+    r"visibility-release-blocks-terminal-ok",
+    (
+        ("reserveAccepted", "1"),
+        ("tokensCommitted", "1"),
+        ("queryBusy", "1"),
+        ("queryDoneOk", "1"),
+        ("staleTokenRejects", "0"),
+    ),
+)
+
+pr2_lifecycle_config(
+    "lpu_pr2_foreign_context_rejected_without_mutation",
+    "foreign-context-rejected",
+    r"foreign-context-rejected-ok",
+    (
+        ("reserveAccepted", "1"),
+        ("tokensCommitted", "1"),
+        ("queryDoneOk", "1"),
+        ("staleTokenRejects", "1"),
+    ),
+)
+
+pr2_lifecycle_config(
+    "lpu_pr2_terr_owner_from_accepted_slot",
+    "terr-owner-from-accepted-slot",
+    r"terr-owner-from-accepted-slot-ok",
+    (
+        ("reserveAccepted", "2"),
+        ("tokensCommitted", "2"),
+        ("terrMirrorEvents", "1"),
+        ("terrMirrorSuppressed", "1"),
+        ("staleTokenRejects", "0"),
+    ),
+)
+
+pr2_lifecycle_config(
+    "lpu_pr2_split_release_ledger_keeps_reuse_blocked",
+    "split-release-ledger",
+    r"split-release-ledger-ok",
+    (
+        ("reserveAccepted", "1"),
+        ("tokensCommitted", "1"),
+        ("queryDoneOk", "1"),
+        ("staleTokenRejects", "1"),
+    ),
+)
+
+pr2_lifecycle_config(
     "lpu_pr2_direct_vis_done_ok_rejected",
     "direct-vis-done-ok",
     r"direct-vis-done-ok-reject-ok",
@@ -540,6 +600,102 @@ TestSuite(
         TestFunction(
             _run_expected_query_invalid_panic,
             name="lpu_pr2_tquery_invalid_stale_token_fault-riscv-x86_64-opt",
+        ),
+    ),
+)
+
+
+def _run_checkpoint_live_token_resume(params) -> None:
+    fixtures = params.fixtures
+    tempdir = fixtures[constants.tempdir_fixture_name].path
+    gem5 = fixtures[constants.gem5_binary_fixture_name].path
+    cpt_dir = joinpath(tempdir, "lpu-pr2-live-token-cpt")
+
+    save_command = [
+        gem5,
+        "-d",
+        joinpath(tempdir, "save"),
+        "-re",
+        "--silent-redirect",
+        CONFIG_PATH,
+        "--binary",
+        XTM_PROGRAM_PATH,
+        "--binary-args",
+        "checkpoint-live-token-resume",
+        "--checkpoint-on-pseudo",
+        "--checkpoint-dir",
+        cpt_dir,
+        "--max-tick",
+        "500000000",
+    ]
+    save = subprocess.run(save_command, capture_output=True, text=True, check=False)
+    save_out = _read_if_present(
+        joinpath(tempdir, "save", constants.gem5_simulation_stdout)
+    )
+    save_err = _read_if_present(
+        joinpath(tempdir, "save", constants.gem5_simulation_stderr)
+    )
+    save_combined = "\n".join((save.stdout, save.stderr, save_out, save_err))
+    if save.returncode != 0:
+        raise AssertionError(f"checkpoint save run failed:\n{save_combined}")
+    if "checkpoint-live-token-before" not in save_combined:
+        raise AssertionError(f"save run did not reach checkpoint marker:\n{save_combined}")
+    if "LPUTile checkpoint saved" not in save_combined:
+        raise AssertionError(f"save run did not save checkpoint:\n{save_combined}")
+
+    restore_command = [
+        gem5,
+        "-d",
+        joinpath(tempdir, "restore"),
+        "-re",
+        "--silent-redirect",
+        CONFIG_PATH,
+        "--binary",
+        XTM_PROGRAM_PATH,
+        "--binary-args",
+        "checkpoint-live-token-resume",
+        "--checkpoint-restore",
+        cpt_dir,
+        "--max-tick",
+        "500000000",
+    ]
+    restore = subprocess.run(
+        restore_command, capture_output=True, text=True, check=False
+    )
+    restore_out = _read_if_present(
+        joinpath(tempdir, "restore", constants.gem5_simulation_stdout)
+    )
+    restore_err = _read_if_present(
+        joinpath(tempdir, "restore", constants.gem5_simulation_stderr)
+    )
+    restore_combined = "\n".join(
+        (restore.stdout, restore.stderr, restore_out, restore_err)
+    )
+    if restore.returncode != 0:
+        raise AssertionError(f"checkpoint restore run failed:\n{restore_combined}")
+    if "checkpoint-live-token-resume-ok" not in restore_combined:
+        raise AssertionError(
+            f"restore run did not complete live token flow:\n{restore_combined}"
+        )
+
+
+TestSuite(
+    name="lpu_pr2_checkpoint_live_token_resume",
+    fixtures=(
+        XTM_PROGRAM,
+        Gem5Fixture(constants.riscv_tag, constants.opt_tag),
+        TempdirFixture(),
+    ),
+    tags=(
+        constants.riscv_tag,
+        constants.opt_tag,
+        constants.quick_tag,
+        constants.host_x86_64_tag,
+    ),
+    tests=(
+        TestFunction(
+            _run_checkpoint_live_token_resume,
+            name="lpu_pr2_checkpoint_live_token_resume-riscv-x86_64-opt",
         ),
     ),
 )

@@ -146,9 +146,10 @@ class LPUTile : public ClockedObject
     void validateParams(const Params &p) const;
     void rejectSmemAccess(PacketPtr pkt) const;
     void scheduleTickIfNeeded();
+    void scheduleTickForRestoredWork();
     void processTick();
 
-    static constexpr uint32_t checkpointSchemaVersion = 1;
+    static constexpr uint32_t checkpointSchemaVersion = 2;
     static constexpr uint64_t expectedLocalBytes = 256 * 1024;
     static constexpr uint64_t smemAccessGranularity = 256;
     static constexpr uint64_t expectedCompletionEntries = 64;

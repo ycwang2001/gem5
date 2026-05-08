@@ -229,6 +229,8 @@ CompletionTable::makeReservation(
     reservation.epoch = slot.epoch;
     reservation.engine = slot.engine;
     reservation.resourceMask = slot.resourceMask;
+    reservation.visibilityReleaseMask = slot.visibilityReleaseMask;
+    reservation.reuseReleaseMask = slot.reuseReleaseMask;
     reservation.rangeDigest = slot.rangeDigest;
     reservation.state = TfeReservationState::Reserved;
     reservation.debugId = slot.debugId;
@@ -245,6 +247,8 @@ CompletionTable::reserveRequestMatchesSlot(
         slot.engine == req.engine &&
         slot.flags == req.tokenFlags &&
         slot.resourceMask == req.resourceMask &&
+        slot.visibilityReleaseMask == initialVisibilityReleaseMask(req) &&
+        slot.reuseReleaseMask == initialReuseReleaseMask(req) &&
         slot.rangeDigest == req.rangeDigest;
 }
 
@@ -258,6 +262,8 @@ CompletionTable::reservationMatches(
         slot.epoch == reservation.epoch &&
         slot.engine == reservation.engine &&
         slot.resourceMask == reservation.resourceMask &&
+        slot.visibilityReleaseMask == reservation.visibilityReleaseMask &&
+        slot.reuseReleaseMask == reservation.reuseReleaseMask &&
         slot.rangeDigest == reservation.rangeDigest &&
         reservation.provisionalToken.bits ==
             makeToken(slot.engine, reservation.slot, slot.epoch,
@@ -341,6 +347,9 @@ CompletionTable::applyReserveIntent(
     slot.robKey = intent.req.robKey;
     slot.contextId = intent.req.header.contextId;
     slot.resourceMask = intent.req.resourceMask;
+    slot.visibilityReleaseMask =
+        initialVisibilityReleaseMask(intent.req);
+    slot.reuseReleaseMask = initialReuseReleaseMask(intent.req);
     slot.rangeDigest = intent.req.rangeDigest;
     slot.debugId = intent.req.header.debugId;
     slot.debugId.tokenBits = intent.reservation.provisionalToken.bits;
@@ -412,6 +421,11 @@ CompletionTable::applyUpdateIntent(
         slot->execDoneTick = curTick();
         break;
       case CompletionUpdateKind::VisDoneOk:
+        fatal_if(hasVisibilityReleaseBlockers(*slot),
+                 "%s terminal visibility still has release blockers %#llx\n",
+                 tableName.c_str(),
+                 static_cast<unsigned long long>(
+                     slot->visibilityReleaseMask));
         slot->state = SlotState::VisDoneDoneOk;
         slot->visDoneTick = curTick();
         break;
@@ -425,6 +439,12 @@ CompletionTable::applyUpdateIntent(
         break;
       case CompletionUpdateKind::VisDoneErr:
         {
+        fatal_if(hasVisibilityReleaseBlockers(*slot),
+                 "%s terminal error visibility still has release blockers "
+                 "%#llx\n",
+                 tableName.c_str(),
+                 static_cast<unsigned long long>(
+                     slot->visibilityReleaseMask));
         slot->state = SlotState::VisDoneDoneErr;
         slot->errcode = intent.req.errcode == LpuErrorCode::None ?
             (slot->errcode == LpuErrorCode::None ?
@@ -448,8 +468,16 @@ CompletionTable::applyUpdateIntent(
         break;
         }
       case CompletionUpdateKind::ReleaseAck:
-        slot->resourceMask &= ~intent.req.releaseMask;
+        {
+        const uint64_t visibility_mask =
+            visibilityReleaseMaskForReq(intent.req);
+        const uint64_t reuse_mask = reuseReleaseMaskForReq(intent.req);
+        slot->visibilityReleaseMask &= ~visibility_mask;
+        slot->reuseReleaseMask &= ~reuse_mask;
+        slot->resourceMask =
+            slot->visibilityReleaseMask | slot->reuseReleaseMask;
         break;
+        }
     }
 }
 
@@ -564,6 +592,51 @@ CompletionTable::hasPendingCommit() const
     return pendingCommit.active;
 }
 
+uint64_t
+CompletionTable::initialVisibilityReleaseMask(
+    const CompletionReserveReq &req) const
+{
+    return req.visibilityReleaseMask;
+}
+
+uint64_t
+CompletionTable::initialReuseReleaseMask(const CompletionReserveReq &req) const
+{
+    if (req.reuseReleaseMask != 0 || req.visibilityReleaseMask != 0) {
+        return req.reuseReleaseMask;
+    }
+    return req.resourceMask;
+}
+
+bool
+CompletionTable::hasVisibilityReleaseBlockers(
+    const CompletionSlot &slot) const
+{
+    return slot.visibilityReleaseMask != 0;
+}
+
+bool
+CompletionTable::hasReuseReleaseBlockers(const CompletionSlot &slot) const
+{
+    return slot.reuseReleaseMask != 0;
+}
+
+uint64_t
+CompletionTable::visibilityReleaseMaskForReq(
+    const CompletionUpdateReq &req) const
+{
+    return req.visibilityReleaseMask;
+}
+
+uint64_t
+CompletionTable::reuseReleaseMaskForReq(const CompletionUpdateReq &req) const
+{
+    if (req.visibilityReleaseMask != 0 || req.reuseReleaseMask != 0) {
+        return req.reuseReleaseMask;
+    }
+    return req.releaseMask;
+}
+
 void
 CompletionTable::applyStatsDelta(const CommitStatsDelta &delta)
 {
@@ -636,6 +709,9 @@ CompletionTable::reserveAccept(const CompletionReserveReq &req)
     intent.reservation.acceptId = req.acceptId;
     intent.reservation.engine = req.engine;
     intent.reservation.resourceMask = req.resourceMask;
+    intent.reservation.visibilityReleaseMask =
+        initialVisibilityReleaseMask(req);
+    intent.reservation.reuseReleaseMask = initialReuseReleaseMask(req);
     intent.reservation.rangeDigest = req.rangeDigest;
     intent.reservation.provisionalToken = makeToken(
         req.engine, slot_index, state.slots[slot_index].epoch, req.tokenFlags);
@@ -765,13 +841,20 @@ CompletionTable::canApplyUpdate(
             slot.state == SlotState::ExecDone;
       case CompletionUpdateKind::VisDoneOk:
         return slot.state == SlotState::ExecDone &&
-            slot.errcode == LpuErrorCode::None;
+            slot.errcode == LpuErrorCode::None &&
+            !hasVisibilityReleaseBlockers(slot);
       case CompletionUpdateKind::VisDoneErr:
         return (slot.state == SlotState::AllocatedBusy ||
-                slot.state == SlotState::ExecDone);
+                slot.state == SlotState::ExecDone) &&
+            !hasVisibilityReleaseBlockers(slot);
       case CompletionUpdateKind::ReleaseAck:
-        return req.releaseMask != 0 &&
-            (req.releaseMask & ~slot.resourceMask) == 0;
+        {
+        const uint64_t visibility_mask = visibilityReleaseMaskForReq(req);
+        const uint64_t reuse_mask = reuseReleaseMaskForReq(req);
+        return (visibility_mask != 0 || reuse_mask != 0) &&
+            (visibility_mask & ~slot.visibilityReleaseMask) == 0 &&
+            (reuse_mask & ~slot.reuseReleaseMask) == 0;
+        }
     }
     return false;
 }
@@ -929,7 +1012,7 @@ CompletionTable::tryRecycleObserved(const Token &token)
     resp.debugId = slot->debugId;
     resp.header.debugId = slot->debugId;
 
-    if (slot->resourceMask != 0) {
+    if (hasReuseReleaseBlockers(*slot)) {
         resp.status = LpuStatus::Stall;
         resp.header.status = LpuStatus::Stall;
         resp.header.backpressure = LpuBackpressureClass::CreditUnavailable;
@@ -1000,7 +1083,8 @@ CompletionTable::commitTick()
     for (uint16_t slot_index = 1; slot_index < state.slots.size();
          ++slot_index) {
         const auto &slot = state.slots[slot_index];
-        if (slot.state == SlotState::Observed && slot.resourceMask == 0) {
+        if (slot.state == SlotState::Observed &&
+            !hasReuseReleaseBlockers(slot)) {
             const Token token = makeToken(
                 slot.engine, slot_index, slot.epoch, slot.flags);
             if (!hasPendingRecycle(token)) {
@@ -1053,6 +1137,26 @@ CompletionTable::hasSerializableLiveState() const
     return false;
 }
 
+bool
+CompletionTable::hasTerrMirrorEventForThread(ThreadID tid) const
+{
+    return std::any_of(
+        terrMirrorQueue.begin(), terrMirrorQueue.end(),
+        [tid](const TerrMirrorEvent &event) {
+            return event.tid == tid;
+        });
+}
+
+bool
+CompletionTable::hasTerrStickyForThread(ThreadID tid) const
+{
+    if (tid == InvalidThreadID) {
+        return terrStickyPending;
+    }
+    return std::find(terrStickyTids.begin(), terrStickyTids.end(), tid) !=
+        terrStickyTids.end();
+}
+
 void
 CompletionTable::serialize(CheckpointOut &cp) const
 {
@@ -1074,6 +1178,8 @@ CompletionTable::serialize(CheckpointOut &cp) const
     std::vector<uint64_t> slotObserved;
     std::vector<uint64_t> slotErrcode;
     std::vector<uint64_t> slotResourceMask;
+    std::vector<uint64_t> slotVisibilityReleaseMask;
+    std::vector<uint64_t> slotReuseReleaseMask;
     std::vector<uint64_t> slotRangeDigest;
     std::vector<uint64_t> slotAllocateTick;
     std::vector<uint64_t> slotExecDoneTick;
@@ -1098,6 +1204,8 @@ CompletionTable::serialize(CheckpointOut &cp) const
         slotObserved.push_back(slot.observed);
         slotErrcode.push_back(static_cast<uint64_t>(slot.errcode));
         slotResourceMask.push_back(slot.resourceMask);
+        slotVisibilityReleaseMask.push_back(slot.visibilityReleaseMask);
+        slotReuseReleaseMask.push_back(slot.reuseReleaseMask);
         slotRangeDigest.push_back(slot.rangeDigest);
         slotAllocateTick.push_back(slot.allocateTick);
         slotExecDoneTick.push_back(slot.execDoneTick);
@@ -1159,6 +1267,10 @@ CompletionTable::serialize(CheckpointOut &cp) const
     arrayParamOut(cp, "completionSlotObserved", slotObserved);
     arrayParamOut(cp, "completionSlotErrcode", slotErrcode);
     arrayParamOut(cp, "completionSlotResourceMask", slotResourceMask);
+    arrayParamOut(cp, "completionSlotVisibilityReleaseMask",
+                  slotVisibilityReleaseMask);
+    arrayParamOut(cp, "completionSlotReuseReleaseMask",
+                  slotReuseReleaseMask);
     arrayParamOut(cp, "completionSlotRangeDigest", slotRangeDigest);
     arrayParamOut(cp, "completionSlotAllocateTick", slotAllocateTick);
     arrayParamOut(cp, "completionSlotExecDoneTick", slotExecDoneTick);
@@ -1205,6 +1317,8 @@ CompletionTable::unserialize(CheckpointIn &cp)
     std::vector<uint64_t> slotObserved;
     std::vector<uint64_t> slotErrcode;
     std::vector<uint64_t> slotResourceMask;
+    std::vector<uint64_t> slotVisibilityReleaseMask;
+    std::vector<uint64_t> slotReuseReleaseMask;
     std::vector<uint64_t> slotRangeDigest;
     std::vector<uint64_t> slotAllocateTick;
     std::vector<uint64_t> slotExecDoneTick;
@@ -1250,6 +1364,9 @@ CompletionTable::unserialize(CheckpointIn &cp)
     arrayParamIn(cp, "completionSlotObserved", slotObserved);
     arrayParamIn(cp, "completionSlotErrcode", slotErrcode);
     arrayParamIn(cp, "completionSlotResourceMask", slotResourceMask);
+    arrayParamIn(cp, "completionSlotVisibilityReleaseMask",
+                 slotVisibilityReleaseMask);
+    arrayParamIn(cp, "completionSlotReuseReleaseMask", slotReuseReleaseMask);
     arrayParamIn(cp, "completionSlotRangeDigest", slotRangeDigest);
     arrayParamIn(cp, "completionSlotAllocateTick", slotAllocateTick);
     arrayParamIn(cp, "completionSlotExecDoneTick", slotExecDoneTick);
@@ -1288,6 +1405,8 @@ CompletionTable::unserialize(CheckpointIn &cp)
              slotValid.size() != expected || slotObserved.size() != expected ||
              slotErrcode.size() != expected ||
              slotResourceMask.size() != expected ||
+             slotVisibilityReleaseMask.size() != expected ||
+             slotReuseReleaseMask.size() != expected ||
              slotRangeDigest.size() != expected ||
              slotAllocateTick.size() != expected ||
              slotExecDoneTick.size() != expected ||
@@ -1315,6 +1434,8 @@ CompletionTable::unserialize(CheckpointIn &cp)
         slot.observed = slotObserved[i] != 0;
         slot.errcode = static_cast<LpuErrorCode>(slotErrcode[i]);
         slot.resourceMask = slotResourceMask[i];
+        slot.visibilityReleaseMask = slotVisibilityReleaseMask[i];
+        slot.reuseReleaseMask = slotReuseReleaseMask[i];
         slot.rangeDigest = slotRangeDigest[i];
         slot.allocateTick = slotAllocateTick[i];
         slot.execDoneTick = slotExecDoneTick[i];
@@ -1366,6 +1487,18 @@ CompletionTable::unserialize(CheckpointIn &cp)
                  (slot.state == SlotState::VisDoneDoneErr &&
                   slot.errcode == LpuErrorCode::None),
                  "%s checkpoint terminal slot %llu has inconsistent errcode\n",
+                 tableName.c_str(), static_cast<unsigned long long>(i));
+        fatal_if(slot.resourceMask !=
+                 (slot.visibilityReleaseMask | slot.reuseReleaseMask),
+                 "%s checkpoint live slot %llu has inconsistent release "
+                 "masks\n",
+                 tableName.c_str(), static_cast<unsigned long long>(i));
+        fatal_if((slot.state == SlotState::VisDoneDoneOk ||
+                  slot.state == SlotState::VisDoneDoneErr ||
+                  slot.state == SlotState::Observed) &&
+                 slot.visibilityReleaseMask != 0,
+                 "%s checkpoint terminal slot %llu has visibility release "
+                 "blockers\n",
                  tableName.c_str(), static_cast<unsigned long long>(i));
     }
     terrStickyPending = terrSticky != 0;

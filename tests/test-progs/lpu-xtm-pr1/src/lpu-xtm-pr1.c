@@ -2,6 +2,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <gem5/m5ops.h>
+
 static volatile uint64_t wrongPathGateNumerator = 97;
 static volatile uint64_t wrongPathGateDenominator = 97;
 static volatile uint64_t youngerSquashGateNumerator = 0;
@@ -23,6 +25,10 @@ static volatile uint64_t youngerSquashGateDenominator = 97;
 #define PR2_HARNESS_DONE_ERR_DOUBLE_OBSERVER 0x505232000000000eULL
 #define PR2_HARNESS_OBSERVE_THEN_RELEASE_REUSE 0x505232000000000fULL
 #define PR2_HARNESS_DONE_ERR_OBSERVE_THEN_RELEASE_REUSE 0x5052320000000010ULL
+#define PR2_HARNESS_VISIBILITY_RELEASE_BLOCKS_TERMINAL 0x5052320000000011ULL
+#define PR2_HARNESS_FOREIGN_CONTEXT_REJECTED 0x5052320000000012ULL
+#define PR2_HARNESS_TERR_OWNER_FROM_ACCEPTED_SLOT 0x5052320000000013ULL
+#define PR2_HARNESS_SPLIT_RELEASE_LEDGER 0x5052320000000014ULL
 
 #define XTM_TQUERY_STATE_MASK 0x3ULL
 #define XTM_TQUERY_ERRCODE_SHIFT 8
@@ -545,6 +551,79 @@ runDoneErrObserveThenReleaseReuse(void)
 }
 
 static int
+runVisibilityReleaseBlocksTerminal(void)
+{
+    uint64_t state = xtmTcp(PR2_HARNESS_VISIBILITY_RELEASE_BLOCKS_TERMINAL);
+
+    if (state != 1) {
+        return 35;
+    }
+
+    emitMsg("visibility-release-blocks-terminal-ok\n");
+    return 0;
+}
+
+static int
+runForeignContextRejected(void)
+{
+    uint64_t state = xtmTcp(PR2_HARNESS_FOREIGN_CONTEXT_REJECTED);
+
+    if (state != 1) {
+        return 36;
+    }
+
+    emitMsg("foreign-context-rejected-ok\n");
+    return 0;
+}
+
+static int
+runTerrOwnerFromAcceptedSlot(void)
+{
+    uint64_t token = xtmTcp(PR2_HARNESS_TERR_OWNER_FROM_ACCEPTED_SLOT);
+
+    if (token == 0) {
+        return 37;
+    }
+
+    emitMsg("terr-owner-from-accepted-slot-ok\n");
+    return 0;
+}
+
+static int
+runSplitReleaseLedger(void)
+{
+    uint64_t state = xtmTcp(PR2_HARNESS_SPLIT_RELEASE_LEDGER);
+
+    if (state != 1) {
+        return 40;
+    }
+
+    emitMsg("split-release-ledger-ok\n");
+    return 0;
+}
+
+static int
+runCheckpointLiveTokenResume(void)
+{
+    uint64_t token = xtmTcp(PR2_HARNESS_DONE_OK);
+    if (token == 0) {
+        return 38;
+    }
+
+    emitMsg("checkpoint-live-token-before\n");
+    m5_checkpoint(0, 0);
+    xtmTwait(token);
+    uint64_t next = xtmTcp(0);
+
+    if (next == 0 || next == token) {
+        return 39;
+    }
+
+    emitMsg("checkpoint-live-token-resume-ok\n");
+    return 0;
+}
+
+static int
 runMissingDownstreamAck(void)
 {
     uint64_t state = xtmTcp(PR2_HARNESS_MISSING_DOWNSTREAM_ACK);
@@ -668,6 +747,21 @@ main(int argc, char **argv)
     }
     if (strcmp(mode, "done-err-observe-then-release-reuse") == 0) {
         return runDoneErrObserveThenReleaseReuse();
+    }
+    if (strcmp(mode, "visibility-release-blocks-terminal") == 0) {
+        return runVisibilityReleaseBlocksTerminal();
+    }
+    if (strcmp(mode, "foreign-context-rejected") == 0) {
+        return runForeignContextRejected();
+    }
+    if (strcmp(mode, "terr-owner-from-accepted-slot") == 0) {
+        return runTerrOwnerFromAcceptedSlot();
+    }
+    if (strcmp(mode, "split-release-ledger") == 0) {
+        return runSplitReleaseLedger();
+    }
+    if (strcmp(mode, "checkpoint-live-token-resume") == 0) {
+        return runCheckpointLiveTokenResume();
     }
     if (strcmp(mode, "missing-downstream-ack") == 0) {
         return runMissingDownstreamAck();

@@ -1230,6 +1230,14 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
             "invalid epoch/engine",
             "StaleToken",
             "resourceMask",
+            "visibilityReleaseMask",
+            "reuseReleaseMask",
+            "completionSlotVisibilityReleaseMask",
+            "completionSlotReuseReleaseMask",
+            "completionSlotContextId",
+            "hasSerializableLiveState",
+            "hasTerrMirrorEventForThread",
+            "hasTerrStickyForThread",
         ):
             if marker not in text:
                 add_failure(
@@ -1310,7 +1318,7 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
             ),
             (
                 "tokenMatchesHeader",
-                "token APIs must reject foreign-thread token use",
+                "token APIs must reject foreign-thread/context token use",
             ),
             (
                 "canApplyUpdate",
@@ -1321,8 +1329,8 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
                 "epoch wrap must enter a drain-required serialized state",
             ),
             (
-                "slot.state != SlotState::Free",
-                "drain must block on live CompletionTable slots",
+                "slot.state == SlotState::ReservedNonVisible",
+                "drain must block on non-serializable provisional slots",
             ),
         ):
             if marker not in text:
@@ -1478,13 +1486,17 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
             "abortTcpQueueReservation",
             "LpuBackpressureClass::QueueFull",
             "bundle.downstreamReservationsCommitted()",
-            "T5 commits minimal TCP accept bundle",
+            "T5 commits typed TCP queue accept bundle",
             "pendingTcpPublishes.push_back",
             "completionTable.peekToken",
             "freeTcpQueueSlots.pop_front",
             "freeTcpQueueSlots.push_back",
             "releaseTcpQueueReservation",
             "pendingTcpPublishes.erase",
+            "TensorFrontEnd::serialize",
+            "TensorFrontEnd::unserialize",
+            "tfePendingCompletionVisibilityReleaseMask",
+            "tfePendingCompletionReuseReleaseMask",
         ):
             if marker not in text:
                 add_failure(
@@ -1523,6 +1535,13 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
             "tensorFrontEnd->finalizePublishedTcp",
             "owner.processTick()",
             "acceptTcpReservationForPr2Harness",
+            "makeReleaseUpdateReq",
+            "VisibilityReleaseBlocksTerminal",
+            "ForeignContextRejected",
+            "TerrOwnerFromAcceptedSlot",
+            "SplitReleaseLedger",
+            "LpuO3Bridge::serialize",
+            "LpuO3Bridge::unserialize",
         ):
             if marker not in text:
                 add_failure(
@@ -1568,6 +1587,13 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
             "lpu_pr2_done_err_stable_no_o3_squash",
             "lpu_pr2_done_err_repeated_terminal_query_stable",
             "lpu_pr2_release_gated_reuse",
+            "lpu_pr2_observe_then_release_reuse",
+            "lpu_pr2_done_err_observe_then_release_reuse",
+            "lpu_pr2_visibility_release_blocks_terminal",
+            "lpu_pr2_foreign_context_rejected_without_mutation",
+            "lpu_pr2_terr_owner_from_accepted_slot",
+            "lpu_pr2_split_release_ledger_keeps_reuse_blocked",
+            "lpu_pr2_checkpoint_live_token_resume",
             "lpu_pr2_direct_vis_done_ok_rejected",
             "lpu_pr2_repeated_terminal_query_collapse",
             "lpu_pr2_commit_without_downstream_ack_rejected",
@@ -1597,6 +1623,13 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
             "done-err-repeated-terminal-query",
             "PR2_ERRCODE_ASYNC_RUNTIME_FAULT",
             "release-gated",
+            "observe-then-release-reuse",
+            "done-err-observe-then-release-reuse",
+            "visibility-release-blocks-terminal",
+            "foreign-context-rejected",
+            "terr-owner-from-accepted-slot",
+            "split-release-ledger",
+            "checkpoint-live-token-resume",
             "direct-vis-done-ok",
             "repeated-terminal-query",
             "missing-downstream-ack",

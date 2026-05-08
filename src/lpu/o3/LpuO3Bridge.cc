@@ -9,6 +9,7 @@
 #include "lpu/LPUTile.hh"
 #include "lpu/frontend/TensorFrontEnd.hh"
 #include "lpu/state/completion_table.hh"
+#include "sim/serialize.hh"
 
 namespace gem5
 {
@@ -178,6 +179,19 @@ LpuO3Bridge::makeUpdateReq(
     return req;
 }
 
+CompletionUpdateReq
+LpuO3Bridge::makeReleaseUpdateReq(
+    const XtmO3Command &cmd, Token token, uint64_t visibility_mask,
+    uint64_t reuse_mask) const
+{
+    auto req = makeUpdateReq(
+        cmd, token, CompletionUpdateKind::ReleaseAck,
+        LpuErrorCode::None, visibility_mask | reuse_mask);
+    req.visibilityReleaseMask = visibility_mask;
+    req.reuseReleaseMask = reuse_mask;
+    return req;
+}
+
 XtmO3Response
 LpuO3Bridge::acceptTcpReservationForPr2Harness(
     const XtmO3Command &cmd, CompletionEngine engine,
@@ -332,6 +346,166 @@ LpuO3Bridge::runPr2Harness(
         return response;
     }
 
+    if (mode == Pr2HarnessMode::VisibilityReleaseBlocksTerminal) {
+        auto release_req = makeReserveReq(cmd, CompletionEngine::Tcp, 0x1);
+        release_req.visibilityReleaseMask = 0x1;
+        release_req.reuseReleaseMask = 0x0;
+        auto reserve_resp = owner.completionTable->reserveAccept(release_req);
+        if (reserve_resp.status != LpuStatus::Accept) {
+            scheduleOwnerTick();
+            return syncFault(cmd, "PR2 visibility-release reserve failed");
+        }
+
+        CompletionCommitAcceptReq commit_req;
+        commit_req.header = bridgeHeader(cmd, "CompletionTable");
+        commit_req.acceptId = release_req.acceptId;
+        commit_req.robKey = release_req.robKey;
+        commit_req.provisionalToken = reserve_resp.reservation.provisionalToken;
+        commit_req.reservation = reserve_resp.reservation;
+        commit_req.downstreamReservationsCommitted = true;
+        commit_req.debugId = reserve_resp.debugId;
+        auto commit = owner.completionTable->commitAccept(commit_req);
+        if (commit.status != LpuStatus::Accept) {
+            scheduleOwnerTick();
+            return syncFault(cmd, "PR2 visibility-release commit failed");
+        }
+        const Token release_token = commit.publishedToken;
+        owner.processTick();
+
+        if (owner.completionTable->tryUpdate(makeUpdateReq(
+                cmd, release_token, CompletionUpdateKind::ExecDone,
+                LpuErrorCode::None, 0)).status != LpuStatus::Accept ||
+            owner.completionTable->tryUpdate(makeUpdateReq(
+                cmd, release_token, CompletionUpdateKind::VisDoneOk,
+                LpuErrorCode::None, 0)).status != LpuStatus::Reject) {
+            scheduleOwnerTick();
+            return syncFault(
+                cmd, "PR2 visibility-release terminal reject failed");
+        }
+        owner.processTick();
+
+        CompletionQueryReq busy_req;
+        busy_req.header = bridgeHeader(cmd, "CompletionTable");
+        busy_req.token = release_token;
+        busy_req.observeTerminal = true;
+        auto busy = owner.completionTable->query(busy_req);
+        if (busy.status != LpuStatus::Accept || busy.isaStateBits != 0) {
+            scheduleOwnerTick();
+            return syncFault(cmd, "PR2 visibility-release busy proof failed");
+        }
+        owner.processTick();
+
+        if (owner.completionTable->tryUpdate(makeReleaseUpdateReq(
+                cmd, release_token, 0x1, 0)).status != LpuStatus::Accept ||
+            owner.completionTable->tryUpdate(makeUpdateReq(
+                cmd, release_token, CompletionUpdateKind::VisDoneOk,
+                LpuErrorCode::None, 0)).status != LpuStatus::Accept) {
+            scheduleOwnerTick();
+            return syncFault(
+                cmd, "PR2 visibility-release ack terminal failed");
+        }
+        owner.processTick();
+
+        CompletionQueryReq done_req = busy_req;
+        auto done = owner.completionTable->query(done_req);
+        auto recycle = owner.completionTable->tryRecycleObserved(release_token);
+        if (done.status != LpuStatus::DoneOk || done.isaStateBits != 1 ||
+            !done.observedThisCycle || recycle.status != LpuStatus::Accept) {
+            scheduleOwnerTick();
+            return syncFault(cmd, "PR2 visibility-release observe failed");
+        }
+        owner.processTick();
+        ++owner.stats.o3.xtmAccepted;
+        auto response = completed(1, true);
+        recordAccepted(cmd, response);
+        return response;
+    }
+
+    if (mode == Pr2HarnessMode::SplitReleaseLedger) {
+        auto split_req = makeReserveReq(cmd, CompletionEngine::Tcp, 0x1);
+        split_req.visibilityReleaseMask = 0x1;
+        split_req.reuseReleaseMask = 0x1;
+        auto reserve_resp = owner.completionTable->reserveAccept(split_req);
+        if (reserve_resp.status != LpuStatus::Accept) {
+            scheduleOwnerTick();
+            return syncFault(cmd, "PR2 split-release reserve failed");
+        }
+
+        CompletionCommitAcceptReq commit_req;
+        commit_req.header = bridgeHeader(cmd, "CompletionTable");
+        commit_req.acceptId = split_req.acceptId;
+        commit_req.robKey = split_req.robKey;
+        commit_req.provisionalToken = reserve_resp.reservation.provisionalToken;
+        commit_req.reservation = reserve_resp.reservation;
+        commit_req.downstreamReservationsCommitted = true;
+        commit_req.debugId = reserve_resp.debugId;
+        auto commit = owner.completionTable->commitAccept(commit_req);
+        if (commit.status != LpuStatus::Accept) {
+            scheduleOwnerTick();
+            return syncFault(cmd, "PR2 split-release commit failed");
+        }
+        const Token split_token = commit.publishedToken;
+        owner.processTick();
+
+        if (owner.completionTable->tryUpdate(makeUpdateReq(
+                cmd, split_token, CompletionUpdateKind::ExecDone,
+                LpuErrorCode::None, 0)).status != LpuStatus::Accept ||
+            owner.completionTable->tryUpdate(makeUpdateReq(
+                cmd, split_token, CompletionUpdateKind::VisDoneOk,
+                LpuErrorCode::None, 0)).status != LpuStatus::Reject) {
+            scheduleOwnerTick();
+            return syncFault(
+                cmd, "PR2 split-release terminal reject failed");
+        }
+        owner.processTick();
+
+        if (owner.completionTable->tryUpdate(makeReleaseUpdateReq(
+                cmd, split_token, 0x1, 0)).status != LpuStatus::Accept ||
+            owner.completionTable->tryUpdate(makeUpdateReq(
+                cmd, split_token, CompletionUpdateKind::VisDoneOk,
+                LpuErrorCode::None, 0)).status != LpuStatus::Accept) {
+            scheduleOwnerTick();
+            return syncFault(
+                cmd, "PR2 split-release visibility ack failed");
+        }
+        owner.processTick();
+
+        CompletionQueryReq query_req;
+        query_req.header = bridgeHeader(cmd, "CompletionTable");
+        query_req.token = split_token;
+        query_req.observeTerminal = true;
+        auto query = owner.completionTable->query(query_req);
+        auto recycle_before_reuse_release =
+            owner.completionTable->tryRecycleObserved(split_token);
+        if (query.status != LpuStatus::DoneOk ||
+            !query.observedThisCycle ||
+            recycle_before_reuse_release.status != LpuStatus::Stall) {
+            scheduleOwnerTick();
+            return syncFault(
+                cmd, "PR2 split-release reuse gate cleared too early");
+        }
+        owner.processTick();
+
+        if (owner.completionTable->tryUpdate(makeReleaseUpdateReq(
+                cmd, split_token, 0, 0x1)).status != LpuStatus::Accept) {
+            scheduleOwnerTick();
+            return syncFault(cmd, "PR2 split-release reuse ack failed");
+        }
+        owner.processTick();
+
+        CompletionQueryReq stale_req = query_req;
+        auto stale = owner.completionTable->query(stale_req);
+        if (stale.status != LpuStatus::Reject) {
+            scheduleOwnerTick();
+            return syncFault(cmd, "PR2 split-release stale missing");
+        }
+        owner.processTick();
+        ++owner.stats.o3.xtmAccepted;
+        auto response = completed(1, true);
+        recordAccepted(cmd, response);
+        return response;
+    }
+
     const uint64_t resource_mask =
         (mode == Pr2HarnessMode::ReleaseGated ||
          mode == Pr2HarnessMode::ObserveThenReleaseReuse ||
@@ -429,8 +603,8 @@ LpuO3Bridge::runPr2Harness(
       case Pr2HarnessMode::ReleaseGated:
         if (update(CompletionUpdateKind::ExecDone).status !=
             LpuStatus::Accept ||
-            update(CompletionUpdateKind::ReleaseAck, LpuErrorCode::None,
-                   resource_mask).status != LpuStatus::Accept ||
+            owner.completionTable->tryUpdate(makeReleaseUpdateReq(
+                cmd, token, 0, resource_mask)).status != LpuStatus::Accept ||
             update(CompletionUpdateKind::VisDoneOk).status !=
             LpuStatus::Accept) {
             scheduleOwnerTick();
@@ -469,8 +643,9 @@ LpuO3Bridge::runPr2Harness(
                     cmd, "PR2 observe-then-release stall missing");
             }
             owner.processTick();
-            if (update(CompletionUpdateKind::ReleaseAck, LpuErrorCode::None,
-                       resource_mask).status != LpuStatus::Accept) {
+            if (owner.completionTable->tryUpdate(makeReleaseUpdateReq(
+                    cmd, token, 0, resource_mask)).status !=
+                LpuStatus::Accept) {
                 scheduleOwnerTick();
                 return syncFault(
                     cmd, "PR2 observe-then-release ack failed");
@@ -537,8 +712,9 @@ LpuO3Bridge::runPr2Harness(
                     cmd, "PR2 done-err observe-then-release observe failed");
             }
             owner.processTick();
-            if (update(CompletionUpdateKind::ReleaseAck, LpuErrorCode::None,
-                       resource_mask).status != LpuStatus::Accept) {
+            if (owner.completionTable->tryUpdate(makeReleaseUpdateReq(
+                    cmd, token, 0, resource_mask)).status !=
+                LpuStatus::Accept) {
                 scheduleOwnerTick();
                 return syncFault(
                     cmd, "PR2 done-err observe-then-release ack failed");
@@ -650,6 +826,114 @@ LpuO3Bridge::runPr2Harness(
             recordAccepted(cmd, response);
             return response;
         }
+      case Pr2HarnessMode::ForeignContextRejected:
+        {
+            CompletionQueryReq foreign_query;
+            foreign_query.header = bridgeHeader(cmd, "CompletionTable");
+            foreign_query.header.contextId = cmd.contextId + 1;
+            foreign_query.token = token;
+            foreign_query.observeTerminal = true;
+            auto rejected = owner.completionTable->query(foreign_query);
+            owner.processTick();
+            if (rejected.status != LpuStatus::Reject) {
+                scheduleOwnerTick();
+                return syncFault(
+                    cmd, "PR2 foreign-context query did not reject");
+            }
+
+            if (update(CompletionUpdateKind::ExecDone).status !=
+                LpuStatus::Accept ||
+                update(CompletionUpdateKind::VisDoneOk).status !=
+                LpuStatus::Accept) {
+                scheduleOwnerTick();
+                return syncFault(
+                    cmd, "PR2 foreign-context terminal update failed");
+            }
+            owner.processTick();
+
+            CompletionQueryReq valid_query;
+            valid_query.header = bridgeHeader(cmd, "CompletionTable");
+            valid_query.token = token;
+            valid_query.observeTerminal = true;
+            auto done = owner.completionTable->query(valid_query);
+            auto recycle = owner.completionTable->tryRecycleObserved(token);
+            if (done.status != LpuStatus::DoneOk ||
+                !done.observedThisCycle ||
+                recycle.status != LpuStatus::Accept) {
+                scheduleOwnerTick();
+                return syncFault(
+                    cmd, "PR2 foreign-context valid owner mutated");
+            }
+            owner.processTick();
+            ++owner.stats.o3.xtmAccepted;
+            auto response = completed(1, true);
+            recordAccepted(cmd, response);
+            return response;
+        }
+      case Pr2HarnessMode::TerrOwnerFromAcceptedSlot:
+        {
+            CompletionUpdateReq runtime_req = makeUpdateReq(
+                cmd, token, CompletionUpdateKind::RuntimeErrorPendingVis,
+                LpuErrorCode::AsyncRuntimeFault, 0);
+            runtime_req.header.tid = InvalidThreadID;
+            runtime_req.header.contextId = InvalidContextID;
+            CompletionUpdateReq vis_req = makeUpdateReq(
+                cmd, token, CompletionUpdateKind::VisDoneErr,
+                LpuErrorCode::AsyncRuntimeFault, 0);
+            vis_req.header.tid = InvalidThreadID;
+            vis_req.header.contextId = InvalidContextID;
+            if (owner.completionTable->tryUpdate(runtime_req).status !=
+                    LpuStatus::Accept ||
+                owner.completionTable->tryUpdate(vis_req).status !=
+                    LpuStatus::Accept) {
+                scheduleOwnerTick();
+                return syncFault(
+                    cmd, "PR2 terr owner wildcard update failed");
+            }
+            owner.processTick();
+
+            CompletionCommitAcceptResp second_commit_resp;
+            auto second_accept_resp = acceptTcpReservationForPr2Harness(
+                cmd, CompletionEngine::Tcp, 0, &second_commit_resp);
+            if (second_accept_resp.result != XtmO3Result::Completed) {
+                return second_accept_resp;
+            }
+            const Token second_token = second_commit_resp.publishedToken;
+            CompletionUpdateReq second_runtime = makeUpdateReq(
+                cmd, second_token,
+                CompletionUpdateKind::RuntimeErrorPendingVis,
+                LpuErrorCode::AsyncRuntimeFault, 0);
+            second_runtime.header.tid = InvalidThreadID;
+            second_runtime.header.contextId = InvalidContextID;
+            CompletionUpdateReq second_vis = makeUpdateReq(
+                cmd, second_token, CompletionUpdateKind::VisDoneErr,
+                LpuErrorCode::AsyncRuntimeFault, 0);
+            second_vis.header.tid = InvalidThreadID;
+            second_vis.header.contextId = InvalidContextID;
+            if (owner.completionTable->tryUpdate(second_runtime).status !=
+                    LpuStatus::Accept ||
+                owner.completionTable->tryUpdate(second_vis).status !=
+                    LpuStatus::Accept) {
+                scheduleOwnerTick();
+                return syncFault(
+                    cmd, "PR2 terr owner second wildcard update failed");
+            }
+            owner.processTick();
+            if (!owner.completionTable->hasTerrStickyForThread(cmd.tid) ||
+                !owner.completionTable->hasTerrMirrorEventForThread(cmd.tid) ||
+                owner.completionTable->hasTerrStickyForThread(
+                    InvalidThreadID) ||
+                owner.completionTable->hasTerrMirrorEventForThread(
+                    InvalidThreadID)) {
+                scheduleOwnerTick();
+                return syncFault(
+                    cmd, "PR2 terr owner did not follow accepted slot");
+            }
+            ++owner.stats.o3.xtmAccepted;
+            auto response = completed(token.bits, true);
+            recordAccepted(cmd, response);
+            return response;
+        }
       case Pr2HarnessMode::TwaitDoneOk:
         if (update(CompletionUpdateKind::ExecDone).status !=
             LpuStatus::Accept ||
@@ -717,6 +1001,8 @@ LpuO3Bridge::runPr2Harness(
       case Pr2HarnessMode::MissingDownstreamAck:
       case Pr2HarnessMode::CommitThenAbort:
       case Pr2HarnessMode::AbortThenCommit:
+      case Pr2HarnessMode::VisibilityReleaseBlocksTerminal:
+      case Pr2HarnessMode::SplitReleaseLedger:
         break;
     }
 
@@ -773,6 +1059,99 @@ LpuO3Bridge::eraseRobKey(ThreadID tid, InstSeqNum seq_num)
     const RobKey key{tid, seq_num};
     attempts.erase(key);
     acceptedResponses.erase(key);
+}
+
+bool
+LpuO3Bridge::hasSerializableState() const
+{
+    return !acceptedResponses.empty();
+}
+
+void
+LpuO3Bridge::serialize(CheckpointOut &cp) const
+{
+    std::vector<uint64_t> responseTids;
+    std::vector<uint64_t> responseSeqNums;
+    std::vector<uint64_t> responseResults;
+    std::vector<uint64_t> responseRdValues;
+    std::vector<uint64_t> responseWritesRd;
+    std::vector<uint64_t> responseStallReasons;
+    std::vector<uint64_t> responseRetryAfters;
+
+    for (const auto &[key, response] : acceptedResponses) {
+        responseTids.push_back(key.tid);
+        responseSeqNums.push_back(key.seqNum);
+        responseResults.push_back(static_cast<uint64_t>(response.result));
+        responseRdValues.push_back(response.rdValue);
+        responseWritesRd.push_back(response.writesRd);
+        responseStallReasons.push_back(
+            static_cast<uint64_t>(response.stallReason));
+        responseRetryAfters.push_back(response.retryAfter);
+    }
+
+    const uint64_t responseCount = acceptedResponses.size();
+    paramOut(cp, "o3BridgeAcceptedResponseCount", responseCount);
+    arrayParamOut(cp, "o3BridgeAcceptedTid", responseTids);
+    arrayParamOut(cp, "o3BridgeAcceptedSeqNum", responseSeqNums);
+    arrayParamOut(cp, "o3BridgeAcceptedResult", responseResults);
+    arrayParamOut(cp, "o3BridgeAcceptedRdValue", responseRdValues);
+    arrayParamOut(cp, "o3BridgeAcceptedWritesRd", responseWritesRd);
+    arrayParamOut(cp, "o3BridgeAcceptedStallReason", responseStallReasons);
+    arrayParamOut(cp, "o3BridgeAcceptedRetryAfter", responseRetryAfters);
+}
+
+void
+LpuO3Bridge::unserialize(CheckpointIn &cp)
+{
+    uint64_t responseCount = 0;
+    std::vector<uint64_t> responseTids;
+    std::vector<uint64_t> responseSeqNums;
+    std::vector<uint64_t> responseResults;
+    std::vector<uint64_t> responseRdValues;
+    std::vector<uint64_t> responseWritesRd;
+    std::vector<uint64_t> responseStallReasons;
+    std::vector<uint64_t> responseRetryAfters;
+
+    paramIn(cp, "o3BridgeAcceptedResponseCount", responseCount);
+    arrayParamIn(cp, "o3BridgeAcceptedTid", responseTids);
+    arrayParamIn(cp, "o3BridgeAcceptedSeqNum", responseSeqNums);
+    arrayParamIn(cp, "o3BridgeAcceptedResult", responseResults);
+    arrayParamIn(cp, "o3BridgeAcceptedRdValue", responseRdValues);
+    arrayParamIn(cp, "o3BridgeAcceptedWritesRd", responseWritesRd);
+    arrayParamIn(cp, "o3BridgeAcceptedStallReason", responseStallReasons);
+    arrayParamIn(cp, "o3BridgeAcceptedRetryAfter", responseRetryAfters);
+
+    fatal_if(responseTids.size() != responseCount ||
+             responseSeqNums.size() != responseCount ||
+             responseResults.size() != responseCount ||
+             responseRdValues.size() != responseCount ||
+             responseWritesRd.size() != responseCount ||
+             responseStallReasons.size() != responseCount ||
+             responseRetryAfters.size() != responseCount,
+             "LpuO3Bridge checkpoint accepted response arrays have "
+             "inconsistent sizes\n");
+
+    attempts.clear();
+    acceptedResponses.clear();
+    for (uint64_t i = 0; i < responseCount; ++i) {
+        RobKey key{
+            static_cast<ThreadID>(responseTids[i]),
+            static_cast<InstSeqNum>(responseSeqNums[i])};
+        XtmO3Response response;
+        response.result = static_cast<XtmO3Result>(responseResults[i]);
+        response.rdValue = responseRdValues[i];
+        response.writesRd = responseWritesRd[i] != 0;
+        response.stallReason =
+            static_cast<XtmCommitStallReason>(responseStallReasons[i]);
+        response.retryAfter = responseRetryAfters[i];
+        acceptedResponses[key] = response;
+
+        XtmAttemptRecord record;
+        record.firstTick = curTick();
+        record.lastTick = curTick();
+        record.accepted = true;
+        attempts[key] = record;
+    }
 }
 
 void

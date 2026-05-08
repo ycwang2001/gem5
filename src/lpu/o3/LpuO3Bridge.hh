@@ -5,6 +5,7 @@
 
 #include "lpu/common/LpuTypes.hh"
 #include "lpu/Xtm.hh"
+#include "sim/serialize.hh"
 
 namespace gem5::lpu
 {
@@ -37,6 +38,10 @@ enum class Pr2HarnessMode : uint64_t
     DoneErrDoubleObserver = 0x505232000000000eULL,
     ObserveThenReleaseReuse = 0x505232000000000fULL,
     DoneErrObserveThenReleaseReuse = 0x5052320000000010ULL,
+    VisibilityReleaseBlocksTerminal = 0x5052320000000011ULL,
+    ForeignContextRejected = 0x5052320000000012ULL,
+    TerrOwnerFromAcceptedSlot = 0x5052320000000013ULL,
+    SplitReleaseLedger = 0x5052320000000014ULL,
 };
 
 class LpuO3Bridge
@@ -48,6 +53,9 @@ class LpuO3Bridge
     void squashYoungerThan(
         ThreadID tid, InstSeqNum seq_num, uint64_t squashed_xtm);
     void notifyDynInstExecuted(ThreadID tid, InstSeqNum seq_num);
+    bool hasSerializableState() const;
+    void serialize(CheckpointOut &cp) const;
+    void unserialize(CheckpointIn &cp);
 
   private:
     struct XtmAttemptRecord
@@ -79,6 +87,9 @@ class LpuO3Bridge
         const XtmO3Command &cmd, Token token,
         CompletionUpdateKind kind, LpuErrorCode errcode,
         uint64_t release_mask) const;
+    CompletionUpdateReq makeReleaseUpdateReq(
+        const XtmO3Command &cmd, Token token, uint64_t visibility_mask,
+        uint64_t reuse_mask) const;
     XtmO3Response acceptTcpReservationForPr2Harness(
         const XtmO3Command &cmd, CompletionEngine engine,
         uint64_t resource_mask, CompletionCommitAcceptResp *commit_out);

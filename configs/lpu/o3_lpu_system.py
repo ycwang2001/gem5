@@ -22,6 +22,7 @@ parser.add_argument("--smem-base", default="0x40000000")
 parser.add_argument("--checkpoint-at-tick", type=int, default=0)
 parser.add_argument("--checkpoint-dir", default=None)
 parser.add_argument("--checkpoint-restore", default=None)
+parser.add_argument("--checkpoint-on-pseudo", action="store_true")
 args = parser.parse_args()
 
 system = System()
@@ -73,5 +74,19 @@ else:
             raise RuntimeError("--checkpoint-dir is required with --checkpoint-at-tick")
         m5.checkpoint(args.checkpoint_dir)
         print(f"LPUTile checkpoint saved to {args.checkpoint_dir}")
-    exit_event = m5.simulate(args.max_tick)
-    print(f"Exiting @ tick {m5.curTick()} because {exit_event.getCause()}")
+    if args.checkpoint_on_pseudo:
+        if args.checkpoint_dir is None:
+            raise RuntimeError("--checkpoint-dir is required with --checkpoint-on-pseudo")
+        while True:
+            exit_event = m5.simulate(args.max_tick)
+            cause = exit_event.getCause()
+            if cause == "checkpoint":
+                print(f"Checkpoint trigger @ tick {m5.curTick()} because {cause}")
+                m5.checkpoint(args.checkpoint_dir)
+                print(f"LPUTile checkpoint saved to {args.checkpoint_dir}")
+                continue
+            print(f"Exiting @ tick {m5.curTick()} because {cause}")
+            break
+    else:
+        exit_event = m5.simulate(args.max_tick)
+        print(f"Exiting @ tick {m5.curTick()} because {exit_event.getCause()}")

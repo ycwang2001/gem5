@@ -308,7 +308,7 @@ LPUTile::drainResume()
     if (completionTable->hasSerializableLiveState()) {
         DPRINTF(LpuDrain,
                 "LPUTile drain resume reschedules restored LPU work\n");
-        scheduleTickIfNeeded();
+        scheduleTickForRestoredWork();
     } else {
         DPRINTF(LpuDrain, "LPUTile drain resume with no restored work\n");
     }
@@ -340,6 +340,8 @@ LPUTile::serialize(CheckpointOut &cp) const
     paramOut(cp, "traceIncludePayloadPreview", traceIncludePayloadPreview);
     paramOut(cp, "traceMaxQueuedRecords", traceMaxQueuedRecords);
     completionTable->serialize(cp);
+    tensorFrontEnd->serialize(cp);
+    o3Bridge->serialize(cp);
 }
 
 void
@@ -412,6 +414,8 @@ LPUTile::unserialize(CheckpointIn &cp)
              "%s checkpoint manifest does not match current config\n",
              name());
     completionTable->unserialize(cp);
+    tensorFrontEnd->unserialize(cp);
+    o3Bridge->unserialize(cp);
 }
 
 void
@@ -427,6 +431,14 @@ void
 LPUTile::scheduleTickIfNeeded()
 {
     if (completionTable->hasPendingCommit() && !tickEvent.scheduled()) {
+        schedule(tickEvent, clockEdge(Cycles(1)));
+    }
+}
+
+void
+LPUTile::scheduleTickForRestoredWork()
+{
+    if (!tickEvent.scheduled()) {
         schedule(tickEvent, clockEdge(Cycles(1)));
     }
 }

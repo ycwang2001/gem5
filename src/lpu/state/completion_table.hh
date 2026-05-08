@@ -42,6 +42,8 @@ struct CompletionReservation
     uint16_t epoch = 0;
     CompletionEngine engine = CompletionEngine::Other;
     uint64_t resourceMask = 0;
+    uint64_t visibilityReleaseMask = 0;
+    uint64_t reuseReleaseMask = 0;
     uint64_t rangeDigest = 0;
     TfeReservationState state = TfeReservationState::None;
     DebugId debugId;
@@ -55,6 +57,8 @@ struct CompletionReserveReq
     CompletionEngine engine = CompletionEngine::Other;
     uint8_t tokenFlags = 0;
     uint64_t resourceMask = 0;
+    uint64_t visibilityReleaseMask = 0;
+    uint64_t reuseReleaseMask = 0;
     uint64_t rangeDigest = 0;
     LpuPayload descriptorSnapshotRef;
 };
@@ -125,6 +129,8 @@ struct CompletionUpdateReq
     CompletionUpdateKind kind = CompletionUpdateKind::ExecDone;
     LpuErrorCode errcode = LpuErrorCode::None;
     uint64_t releaseMask = 0;
+    uint64_t visibilityReleaseMask = 0;
+    uint64_t reuseReleaseMask = 0;
     LpuPayload resultPayloadDigest;
 };
 
@@ -205,6 +211,8 @@ class CompletionTable : public LpuClockedModule
     CompletionTokenSnapshot peekToken(const Token &token) const;
     bool hasPendingCommit() const;
     bool hasSerializableLiveState() const;
+    bool hasTerrMirrorEventForThread(ThreadID tid) const;
+    bool hasTerrStickyForThread(ThreadID tid) const;
 
     void evaluate() override;
     void commitTick() override;
@@ -238,6 +246,8 @@ class CompletionTable : public LpuClockedModule
         bool observed = false;
         LpuErrorCode errcode = LpuErrorCode::None;
         uint64_t resourceMask = 0;
+        uint64_t visibilityReleaseMask = 0;
+        uint64_t reuseReleaseMask = 0;
         uint64_t rangeDigest = 0;
         Tick allocateTick = 0;
         Tick execDoneTick = 0;
@@ -405,6 +415,14 @@ class CompletionTable : public LpuClockedModule
     void rebuildFreeFifo();
     bool canApplyUpdate(
         const CompletionSlot &slot, const CompletionUpdateReq &req) const;
+    uint64_t initialVisibilityReleaseMask(
+        const CompletionReserveReq &req) const;
+    uint64_t initialReuseReleaseMask(const CompletionReserveReq &req) const;
+    uint64_t visibilityReleaseMaskForReq(
+        const CompletionUpdateReq &req) const;
+    uint64_t reuseReleaseMaskForReq(const CompletionUpdateReq &req) const;
+    bool hasVisibilityReleaseBlockers(const CompletionSlot &slot) const;
+    bool hasReuseReleaseBlockers(const CompletionSlot &slot) const;
 
     std::string tableName;
     std::vector<CompletionSlot> slots;

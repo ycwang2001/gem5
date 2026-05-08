@@ -6,6 +6,7 @@
 
 #include "lpu/common/LpuTypes.hh"
 #include "lpu/state/completion_table.hh"
+#include "sim/serialize.hh"
 
 namespace gem5::lpu
 {
@@ -26,6 +27,8 @@ struct TensorFrontEndTcpReq
     RobKey robKey;
     CompletionEngine engine = CompletionEngine::Tcp;
     uint64_t resourceMask = 0;
+    uint64_t visibilityReleaseMask = 0;
+    uint64_t reuseReleaseMask = 0;
     LpuPayload descriptorSnapshotRef;
     O3Payload o3;
 };
@@ -50,10 +53,20 @@ class TensorFrontEnd
     TensorFrontEndAcceptResp acceptTcp(const TensorFrontEndTcpReq &req);
     TensorFrontEndAcceptResp finalizePublishedTcp(
         const TensorFrontEndTcpReq &req, Token published_token);
+    bool hasSerializableState() const;
+    void serialize(CheckpointOut &cp) const;
+    void unserialize(CheckpointIn &cp);
 
   private:
+    enum class DownstreamReservationKind : uint8_t
+    {
+        None,
+        TcpQueue
+    };
+
     struct TcpQueueReservation
     {
+        DownstreamReservationKind kind = DownstreamReservationKind::TcpQueue;
         TfeAcceptId acceptId = 0;
         RobKey robKey;
         Token provisionalToken;
