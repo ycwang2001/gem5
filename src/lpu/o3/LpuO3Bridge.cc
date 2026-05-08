@@ -332,7 +332,8 @@ LpuO3Bridge::runPr2Harness(
     }
 
     const uint64_t resource_mask =
-        mode == Pr2HarnessMode::ReleaseGated ? 0x1 : 0;
+        (mode == Pr2HarnessMode::ReleaseGated ||
+         mode == Pr2HarnessMode::ObserveThenReleaseReuse) ? 0x1 : 0;
     CompletionCommitAcceptResp commit_resp;
     auto accept_resp = acceptTcpReservationForPr2Harness(
         cmd, CompletionEngine::Tcp, resource_mask, &commit_resp);
@@ -426,8 +427,6 @@ LpuO3Bridge::runPr2Harness(
       case Pr2HarnessMode::ReleaseGated:
         if (update(CompletionUpdateKind::ExecDone).status !=
             LpuStatus::Accept ||
-            update(CompletionUpdateKind::VisDoneOk).status !=
-            LpuStatus::Reject ||
             update(CompletionUpdateKind::ReleaseAck, LpuErrorCode::None,
                    resource_mask).status != LpuStatus::Accept ||
             update(CompletionUpdateKind::VisDoneOk).status !=
@@ -437,6 +436,70 @@ LpuO3Bridge::runPr2Harness(
         }
         owner.processTick();
         break;
+      case Pr2HarnessMode::ObserveThenReleaseReuse:
+        if (update(CompletionUpdateKind::ExecDone).status !=
+            LpuStatus::Accept ||
+            update(CompletionUpdateKind::VisDoneOk).status !=
+            LpuStatus::Accept) {
+            scheduleOwnerTick();
+            return syncFault(
+                cmd, "PR2 observe-then-release update failed");
+        }
+        owner.processTick();
+        {
+            CompletionQueryReq query_req;
+            query_req.header = bridgeHeader(cmd, "CompletionTable");
+            query_req.token = token;
+            query_req.observeTerminal = true;
+            auto query = owner.completionTable->query(query_req);
+            auto recycle_before_release =
+                owner.completionTable->tryRecycleObserved(token);
+            if (query.status != LpuStatus::DoneOk ||
+                query.isaStateBits != 1 ||
+                !query.observedThisCycle) {
+                scheduleOwnerTick();
+                return syncFault(
+                    cmd, "PR2 observe-then-release observe failed");
+            }
+            if (recycle_before_release.status != LpuStatus::Stall) {
+                scheduleOwnerTick();
+                return syncFault(
+                    cmd, "PR2 observe-then-release stall missing");
+            }
+            owner.processTick();
+            if (update(CompletionUpdateKind::ReleaseAck, LpuErrorCode::None,
+                       resource_mask).status != LpuStatus::Accept) {
+                scheduleOwnerTick();
+                return syncFault(
+                    cmd, "PR2 observe-then-release ack failed");
+            }
+            owner.processTick();
+            CompletionQueryReq stale_req;
+            stale_req.header = bridgeHeader(cmd, "CompletionTable");
+            stale_req.token = token;
+            stale_req.observeTerminal = true;
+            auto stale = owner.completionTable->query(stale_req);
+            if (stale.status != LpuStatus::Reject) {
+                scheduleOwnerTick();
+                return syncFault(
+                    cmd, "PR2 observe-then-release stale missing");
+            }
+            owner.processTick();
+
+            CompletionCommitAcceptResp second_commit_resp;
+            auto second_accept_resp = acceptTcpReservationForPr2Harness(
+                cmd, CompletionEngine::Tcp, 0, &second_commit_resp);
+            if (second_accept_resp.result != XtmO3Result::Completed ||
+                second_commit_resp.publishedToken.bits == token.bits) {
+                scheduleOwnerTick();
+                return syncFault(
+                    cmd, "PR2 observe-then-release reuse failed");
+            }
+            ++owner.stats.o3.xtmAccepted;
+            auto response = completed(1, true);
+            recordAccepted(cmd, response);
+            return response;
+        }
       case Pr2HarnessMode::DirectVisDoneOk:
         if (update(CompletionUpdateKind::VisDoneOk).status !=
             LpuStatus::Reject) {

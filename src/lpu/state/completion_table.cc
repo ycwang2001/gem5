@@ -757,11 +757,10 @@ CompletionTable::canApplyUpdate(
             slot.state == SlotState::ExecDone;
       case CompletionUpdateKind::VisDoneOk:
         return slot.state == SlotState::ExecDone &&
-            slot.errcode == LpuErrorCode::None && slot.resourceMask == 0;
+            slot.errcode == LpuErrorCode::None;
       case CompletionUpdateKind::VisDoneErr:
         return (slot.state == SlotState::AllocatedBusy ||
-                slot.state == SlotState::ExecDone) &&
-            slot.resourceMask == 0;
+                slot.state == SlotState::ExecDone);
       case CompletionUpdateKind::ReleaseAck:
         return req.releaseMask != 0 &&
             (req.releaseMask & ~slot.resourceMask) == 0;
@@ -912,10 +911,21 @@ CompletionTable::tryRecycleObserved(const Token &token)
     }
 
     auto *slot = findSlot(state.slots, token);
-    if (slot == nullptr || slot->state != SlotState::Observed ||
-        slot->resourceMask != 0) {
+    if (slot == nullptr || slot->state != SlotState::Observed) {
         resp.status = LpuStatus::Reject;
+        resp.header.status = LpuStatus::Reject;
         resp.error = LpuErrorCode::StaleToken;
+        resp.header.error = resp.error;
+        return resp;
+    }
+    resp.debugId = slot->debugId;
+    resp.header.debugId = slot->debugId;
+
+    if (slot->resourceMask != 0) {
+        resp.status = LpuStatus::Stall;
+        resp.header.status = LpuStatus::Stall;
+        resp.header.backpressure = LpuBackpressureClass::CreditUnavailable;
+        resp.header.retryAfter = curTick() + 1;
         return resp;
     }
 
@@ -923,6 +933,7 @@ CompletionTable::tryRecycleObserved(const Token &token)
         pendingCommit.recycleIntents.push_back(RecycleIntent{token});
     }
     resp.status = LpuStatus::Accept;
+    resp.header.status = LpuStatus::Accept;
     resp.recycledSlot = state.epochWrapBlocked ? 0 : decodeToken(token).slot;
     return resp;
 }

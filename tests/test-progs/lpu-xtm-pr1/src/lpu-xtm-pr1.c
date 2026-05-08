@@ -21,6 +21,7 @@ static volatile uint64_t youngerSquashGateDenominator = 97;
 #define PR2_HARNESS_COMMIT_THEN_ABORT 0x505232000000000cULL
 #define PR2_HARNESS_ABORT_THEN_COMMIT 0x505232000000000dULL
 #define PR2_HARNESS_DONE_ERR_DOUBLE_OBSERVER 0x505232000000000eULL
+#define PR2_HARNESS_OBSERVE_THEN_RELEASE_REUSE 0x505232000000000fULL
 
 #define XTM_TQUERY_STATE_MASK 0x3ULL
 #define XTM_TQUERY_ERRCODE_SHIFT 8
@@ -501,6 +502,19 @@ runStaleAfterReuse(void)
 }
 
 static int
+runObserveThenReleaseReuse(void)
+{
+    uint64_t state = xtmTcp(PR2_HARNESS_OBSERVE_THEN_RELEASE_REUSE);
+
+    if (state != 1) {
+        return 32;
+    }
+
+    emitMsg("observe-then-release-reuse-ok\n");
+    return 0;
+}
+
+static int
 runMissingDownstreamAck(void)
 {
     uint64_t state = xtmTcp(PR2_HARNESS_MISSING_DOWNSTREAM_ACK);
@@ -615,6 +629,9 @@ main(int argc, char **argv)
     }
     if (strcmp(mode, "stale-after-reuse") == 0) {
         return runStaleAfterReuse();
+    }
+    if (strcmp(mode, "observe-then-release-reuse") == 0) {
+        return runObserveThenReleaseReuse();
     }
     if (strcmp(mode, "missing-downstream-ack") == 0) {
         return runMissingDownstreamAck();

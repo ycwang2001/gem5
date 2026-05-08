@@ -380,6 +380,18 @@ pr2_lifecycle_config(
 )
 
 pr2_lifecycle_config(
+    "lpu_pr2_observe_then_release_reuse",
+    "observe-then-release-reuse",
+    r"observe-then-release-reuse-ok",
+    (
+        ("reserveAccepted", "2"),
+        ("tokensCommitted", "2"),
+        ("queryDoneOk", "1"),
+        ("staleTokenRejects", "1"),
+    ),
+)
+
+pr2_lifecycle_config(
     "lpu_pr2_direct_vis_done_ok_rejected",
     "direct-vis-done-ok",
     r"direct-vis-done-ok-reject-ok",
