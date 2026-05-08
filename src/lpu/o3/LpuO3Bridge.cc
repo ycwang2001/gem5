@@ -487,9 +487,9 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
             wait_req.header = bridgeHeader(cmd, "CompletionTable");
             wait_req.token = Token{static_cast<uint64_t>(cmd.rs1)};
             auto wait_resp = owner.completionTable->wait(wait_req);
-            scheduleOwnerTick();
 
             if (wait_resp.status == LpuStatus::Stall) {
+                scheduleOwnerTick();
                 ++owner.stats.o3.xtmRetries;
                 ++owner.stats.o3.commitStallAccept;
                 DPRINTF(LpuO3,
@@ -502,12 +502,15 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
             }
             if (wait_resp.status == LpuStatus::DoneOk ||
                 wait_resp.status == LpuStatus::DoneErr) {
+                owner.completionTable->tryRecycleObserved(wait_req.token);
+                scheduleOwnerTick();
                 ++owner.stats.o3.xtmAccepted;
                 auto response = completed();
                 recordAccepted(cmd, response);
                 return response;
             }
 
+            scheduleOwnerTick();
             eraseRobKey(cmd.tid, cmd.seqNum);
             return syncFault(cmd, "XTM twait invalid or stale token");
         }
@@ -519,17 +522,21 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
             query_req.token = Token{static_cast<uint64_t>(cmd.rs1)};
             query_req.observeTerminal = true;
             auto query_resp = owner.completionTable->query(query_req);
-            scheduleOwnerTick();
 
             if (query_resp.status == LpuStatus::Accept ||
                 query_resp.status == LpuStatus::DoneOk ||
                 query_resp.status == LpuStatus::DoneErr) {
+                if (query_resp.terminalVisible) {
+                    owner.completionTable->tryRecycleObserved(query_req.token);
+                }
+                scheduleOwnerTick();
                 ++owner.stats.o3.xtmAccepted;
                 auto response = completed(query_resp.isaStateBits, true);
                 recordAccepted(cmd, response);
                 return response;
             }
 
+            scheduleOwnerTick();
             eraseRobKey(cmd.tid, cmd.seqNum);
             return syncFault(cmd, "XTM tquery invalid or stale token");
         }
