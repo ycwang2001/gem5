@@ -19,6 +19,9 @@ namespace
 
 constexpr RegVal pr2HarnessMask = 0xffffffff00000000ULL;
 constexpr RegVal pr2HarnessBase = 0x5052320000000000ULL;
+constexpr RegVal tqueryStateMask = 0x3;
+constexpr unsigned tqueryErrcodeShift = 8;
+constexpr RegVal tqueryErrcodeMask = 0xff;
 
 Pr2HarnessMode
 pr2HarnessMode(RegVal descriptor)
@@ -52,6 +55,17 @@ completed(RegVal rd_value = 0, bool writes_rd = false)
     response.rdValue = rd_value;
     response.writesRd = writes_rd;
     return response;
+}
+
+RegVal
+tqueryStatusWord(const CompletionQueryResp &resp)
+{
+    RegVal word = static_cast<RegVal>(resp.isaStateBits) & tqueryStateMask;
+    if (resp.status == LpuStatus::DoneErr) {
+        word |= (static_cast<RegVal>(resp.errcode) & tqueryErrcodeMask)
+            << tqueryErrcodeShift;
+    }
+    return word;
 }
 
 XtmO3Response
@@ -351,6 +365,50 @@ LpuO3Bridge::runPr2Harness(
         }
         owner.processTick();
         break;
+      case Pr2HarnessMode::DoneErrDoubleObserver:
+        if (update(CompletionUpdateKind::RuntimeErrorPendingVis,
+                   LpuErrorCode::AsyncRuntimeFault).status !=
+            LpuStatus::Accept ||
+            update(CompletionUpdateKind::VisDoneErr,
+                   LpuErrorCode::AsyncRuntimeFault).status !=
+            LpuStatus::Accept) {
+            scheduleOwnerTick();
+            return syncFault(
+                cmd, "PR2 done-err double-observer update failed");
+        }
+        owner.processTick();
+        {
+            CompletionQueryReq first_req;
+            first_req.header = bridgeHeader(cmd, "CompletionTable");
+            first_req.token = token;
+            first_req.observeTerminal = true;
+            auto first = owner.completionTable->query(first_req);
+
+            CompletionQueryReq second_req = first_req;
+            auto second = owner.completionTable->query(second_req);
+            auto recycle = owner.completionTable->tryRecycleObserved(token);
+            const RegVal expected = static_cast<RegVal>(2) |
+                (static_cast<RegVal>(LpuErrorCode::AsyncRuntimeFault)
+                 << tqueryErrcodeShift);
+            if (first.status != LpuStatus::DoneErr ||
+                second.status != LpuStatus::DoneErr ||
+                tqueryStatusWord(first) != expected ||
+                tqueryStatusWord(second) != expected ||
+                first.errcode != LpuErrorCode::AsyncRuntimeFault ||
+                second.errcode != LpuErrorCode::AsyncRuntimeFault ||
+                !first.observedThisCycle ||
+                second.observedThisCycle ||
+                recycle.status != LpuStatus::Accept) {
+                scheduleOwnerTick();
+                return syncFault(
+                    cmd, "PR2 done-err double-observer failed");
+            }
+            owner.processTick();
+            ++owner.stats.o3.xtmAccepted;
+            auto response = completed(expected, true);
+            recordAccepted(cmd, response);
+            return response;
+        }
       case Pr2HarnessMode::ReleaseGated:
         if (update(CompletionUpdateKind::ExecDone).status !=
             LpuStatus::Accept ||
@@ -743,7 +801,7 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
                 }
                 owner.processTick();
                 ++owner.stats.o3.xtmAccepted;
-                auto response = completed(query_resp.isaStateBits, true);
+                auto response = completed(tqueryStatusWord(query_resp), true);
                 recordAccepted(cmd, response);
                 return response;
             }

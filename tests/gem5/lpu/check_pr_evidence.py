@@ -1376,6 +1376,8 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
             "CompletionWaitReq",
             "CompletionEngine::Tcp",
             "Token{static_cast<uint64_t>(cmd.rs1)}",
+            "tqueryStatusWord",
+            "tqueryErrcodeShift",
         ):
             if marker not in text:
                 add_failure(
@@ -1407,6 +1409,7 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
             "lpu_pr2_done_ok_observe_recycle",
             "lpu_pr2_exec_done_remains_busy",
             "lpu_pr2_done_err_stable_no_o3_squash",
+            "lpu_pr2_done_err_repeated_terminal_query_stable",
             "lpu_pr2_release_gated_reuse",
             "lpu_pr2_direct_vis_done_ok_rejected",
             "lpu_pr2_repeated_terminal_query_collapse",
@@ -1434,6 +1437,8 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
             "done-ok",
             "exec-done-busy",
             "done-err",
+            "done-err-repeated-terminal-query",
+            "PR2_ERRCODE_ASYNC_RUNTIME_FAULT",
             "release-gated",
             "direct-vis-done-ok",
             "repeated-terminal-query",

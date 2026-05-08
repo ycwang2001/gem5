@@ -354,6 +354,20 @@ pr2_lifecycle_config(
 )
 
 pr2_lifecycle_config(
+    "lpu_pr2_done_err_repeated_terminal_query_stable",
+    "done-err-repeated-terminal-query",
+    r"done-err-repeated-terminal-query-ok",
+    (
+        ("reserveAccepted", "1"),
+        ("tokensCommitted", "1"),
+        ("queryDoneErr", "2"),
+        ("terrMirrorEvents", "1"),
+        ("terrMirrorSuppressed", "0"),
+        ("staleTokenRejects", "0"),
+    ),
+)
+
+pr2_lifecycle_config(
     "lpu_pr2_release_gated_reuse",
     "release-gated",
     r"release-gated-reuse-ok",

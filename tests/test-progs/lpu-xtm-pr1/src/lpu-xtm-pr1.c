@@ -20,6 +20,26 @@ static volatile uint64_t youngerSquashGateDenominator = 97;
 #define PR2_HARNESS_MISSING_DOWNSTREAM_ACK 0x505232000000000bULL
 #define PR2_HARNESS_COMMIT_THEN_ABORT 0x505232000000000cULL
 #define PR2_HARNESS_ABORT_THEN_COMMIT 0x505232000000000dULL
+#define PR2_HARNESS_DONE_ERR_DOUBLE_OBSERVER 0x505232000000000eULL
+
+#define XTM_TQUERY_STATE_MASK 0x3ULL
+#define XTM_TQUERY_ERRCODE_SHIFT 8
+#define XTM_TQUERY_ERRCODE_MASK 0xffULL
+#define XTM_TQUERY_DONE_ERR 2ULL
+#define PR2_ERRCODE_ASYNC_RUNTIME_FAULT 8ULL
+
+static uint64_t
+tqueryState(uint64_t status)
+{
+    return status & XTM_TQUERY_STATE_MASK;
+}
+
+static uint64_t
+tqueryErrcode(uint64_t status)
+{
+    return (status >> XTM_TQUERY_ERRCODE_SHIFT) &
+        XTM_TQUERY_ERRCODE_MASK;
+}
 
 static void
 emitMsg(const char *msg)
@@ -373,13 +393,29 @@ static int
 runDoneErrStable(void)
 {
     uint64_t token = xtmTcp(PR2_HARNESS_DONE_ERR);
-    uint64_t state = xtmTquery(token);
+    uint64_t status = xtmTquery(token);
 
-    if (token == 0 || state != 2) {
+    if (token == 0 ||
+        tqueryState(status) != XTM_TQUERY_DONE_ERR ||
+        tqueryErrcode(status) != PR2_ERRCODE_ASYNC_RUNTIME_FAULT) {
         return 21;
     }
 
     emitMsg("done-err-stable-ok\n");
+    return 0;
+}
+
+static int
+runDoneErrRepeatedTerminalQuery(void)
+{
+    uint64_t status = xtmTcp(PR2_HARNESS_DONE_ERR_DOUBLE_OBSERVER);
+
+    if (tqueryState(status) != XTM_TQUERY_DONE_ERR ||
+        tqueryErrcode(status) != PR2_ERRCODE_ASYNC_RUNTIME_FAULT) {
+        return 31;
+    }
+
+    emitMsg("done-err-repeated-terminal-query-ok\n");
     return 0;
 }
 
@@ -558,6 +594,9 @@ main(int argc, char **argv)
     }
     if (strcmp(mode, "done-err") == 0) {
         return runDoneErrStable();
+    }
+    if (strcmp(mode, "done-err-repeated-terminal-query") == 0) {
+        return runDoneErrRepeatedTerminalQuery();
     }
     if (strcmp(mode, "release-gated") == 0) {
         return runReleaseGatedReuse();

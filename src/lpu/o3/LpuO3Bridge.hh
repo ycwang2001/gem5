@@ -34,6 +34,7 @@ enum class Pr2HarnessMode : uint64_t
     MissingDownstreamAck = 0x505232000000000bULL,
     CommitThenAbort = 0x505232000000000cULL,
     AbortThenCommit = 0x505232000000000dULL,
+    DoneErrDoubleObserver = 0x505232000000000eULL,
 };
 
 class LpuO3Bridge
