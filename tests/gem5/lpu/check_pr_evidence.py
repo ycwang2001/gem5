@@ -1222,6 +1222,9 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
             "terrMirrorSuppressed",
             "completionSlotState",
             "completionFreeFifo",
+            "seenFree",
+            "checkpoint slot zero",
+            "invalid epoch/engine",
             "StaleToken",
             "resourceMask",
         ):

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <vector>
 
 #include "base/logging.hh"
 #include "sim/core.hh"
@@ -1076,13 +1077,46 @@ CompletionTable::unserialize(CheckpointIn &cp)
         }
     }
 
+    fatal_if(slots[0].state != SlotState::Free || slots[0].epoch != 0 ||
+             slots[0].valid || slots[0].engine != CompletionEngine::Invalid,
+             "%s checkpoint slot zero must remain permanently invalid\n",
+             tableName.c_str());
+
+    std::vector<bool> seenFree(slots.size(), false);
     freeFifo.clear();
     for (auto slot : freeSlots) {
         fatal_if(slot == 0 || slot >= slots.size() ||
                  slots[slot].state != SlotState::Free,
                  "%s checkpoint free FIFO contains invalid slot %llu\n",
                  tableName.c_str(), static_cast<unsigned long long>(slot));
+        fatal_if(seenFree[slot],
+                 "%s checkpoint free FIFO contains duplicate slot %llu\n",
+                 tableName.c_str(), static_cast<unsigned long long>(slot));
+        seenFree[slot] = true;
         freeFifo.push_back(static_cast<uint16_t>(slot));
+    }
+    for (std::size_t i = 1; i < slots.size(); ++i) {
+        const auto &slot = slots[i];
+        if (slot.state == SlotState::Free) {
+            fatal_if(!seenFree[i],
+                     "%s checkpoint free slot %llu is missing from FIFO\n",
+                     tableName.c_str(),
+                     static_cast<unsigned long long>(i));
+            continue;
+        }
+        fatal_if(seenFree[i],
+                 "%s checkpoint live slot %llu also appears in free FIFO\n",
+                 tableName.c_str(), static_cast<unsigned long long>(i));
+        fatal_if(slot.epoch == 0 ||
+                 slot.engine == CompletionEngine::Invalid,
+                 "%s checkpoint live slot %llu has invalid epoch/engine\n",
+                 tableName.c_str(), static_cast<unsigned long long>(i));
+        fatal_if((slot.state == SlotState::VisDoneDoneOk &&
+                  slot.errcode != LpuErrorCode::None) ||
+                 (slot.state == SlotState::VisDoneDoneErr &&
+                  slot.errcode == LpuErrorCode::None),
+                 "%s checkpoint terminal slot %llu has inconsistent errcode\n",
+                 tableName.c_str(), static_cast<unsigned long long>(i));
     }
     terrStickyPending = terrSticky != 0;
     epochWrapBlocked = completionEpochWrapBlocked != 0;
