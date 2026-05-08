@@ -7,6 +7,7 @@
 #include "arch/riscv/types.hh"
 #include "debug/LpuO3.hh"
 #include "lpu/LPUTile.hh"
+#include "lpu/frontend/TensorFrontEnd.hh"
 #include "lpu/state/completion_table.hh"
 
 namespace gem5
@@ -164,7 +165,7 @@ LpuO3Bridge::makeUpdateReq(
 }
 
 XtmO3Response
-LpuO3Bridge::acceptTcpReservation(
+LpuO3Bridge::acceptTcpReservationForPr2Harness(
     const XtmO3Command &cmd, CompletionEngine engine,
     uint64_t resource_mask, CompletionCommitAcceptResp *commit_out)
 {
@@ -320,7 +321,7 @@ LpuO3Bridge::runPr2Harness(
     const uint64_t resource_mask =
         mode == Pr2HarnessMode::ReleaseGated ? 0x1 : 0;
     CompletionCommitAcceptResp commit_resp;
-    auto accept_resp = acceptTcpReservation(
+    auto accept_resp = acceptTcpReservationForPr2Harness(
         cmd, CompletionEngine::Tcp, resource_mask, &commit_resp);
     if (accept_resp.result != XtmO3Result::Completed) {
         return accept_resp;
@@ -470,7 +471,7 @@ LpuO3Bridge::runPr2Harness(
       case Pr2HarnessMode::TerrStickySuppressed:
         {
             CompletionCommitAcceptResp second_commit_resp;
-            auto second_accept_resp = acceptTcpReservation(
+            auto second_accept_resp = acceptTcpReservationForPr2Harness(
                 cmd, CompletionEngine::Tcp, 0, &second_commit_resp);
             if (second_accept_resp.result != XtmO3Result::Completed) {
                 return second_accept_resp;
@@ -731,22 +732,43 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
                 return runPr2Harness(cmd, mode);
             }
 
-            CompletionCommitAcceptResp commit_resp;
-            auto accept_resp = acceptTcpReservation(
-                cmd, CompletionEngine::Tcp, 0, &commit_resp);
-            if (accept_resp.result != XtmO3Result::Completed) {
-                return accept_resp;
+            TensorFrontEndTcpReq tfe_req;
+            tfe_req.header = bridgeHeader(cmd, "TensorFrontEnd");
+            tfe_req.robKey = RobKey{cmd.tid, cmd.seqNum};
+            tfe_req.engine = CompletionEngine::Tcp;
+            tfe_req.resourceMask = 0;
+            auto tfe_resp = owner.tensorFrontEnd->acceptTcp(tfe_req);
+
+            if (tfe_resp.status == LpuStatus::Stall) {
+                scheduleOwnerTick();
+                ++owner.stats.o3.xtmRetries;
+                ++owner.stats.o3.commitStallAccept;
+                DPRINTF(LpuO3,
+                        "XTM tcp waits for TensorFrontEnd accept bundle "
+                        "[tid:%u] [sn:%llu]\n",
+                        cmd.tid, cmd.seqNum);
+                recordRetry(
+                    cmd, XtmCommitStallReason::CompletionSlotUnavailable);
+                return retryLater(
+                    XtmCommitStallReason::CompletionSlotUnavailable);
             }
 
+            if (tfe_resp.status != LpuStatus::Accept) {
+                scheduleOwnerTick();
+                eraseRobKey(cmd.tid, cmd.seqNum);
+                return syncFault(cmd, "XTM tcp TensorFrontEnd accept failed");
+            }
+
+            owner.processTick();
             scheduleOwnerTick();
             ++owner.stats.o3.xtmAccepted;
             DPRINTF(LpuO3,
-                    "XTM tcp accepted with CompletionTable token %#llx "
+                    "XTM tcp accepted with TensorFrontEnd token %#llx "
                     "[tid:%u] [sn:%llu]\n",
                     static_cast<unsigned long long>(
-                        commit_resp.publishedToken.bits),
+                        tfe_resp.publishedToken.bits),
                     cmd.tid, cmd.seqNum);
-            auto response = accept_resp;
+            auto response = completed(tfe_resp.publishedToken.bits, true);
             recordAccepted(cmd, response);
             return response;
         }

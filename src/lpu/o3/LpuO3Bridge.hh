@@ -77,7 +77,7 @@ class LpuO3Bridge
         const XtmO3Command &cmd, Token token,
         CompletionUpdateKind kind, LpuErrorCode errcode,
         uint64_t release_mask) const;
-    XtmO3Response acceptTcpReservation(
+    XtmO3Response acceptTcpReservationForPr2Harness(
         const XtmO3Command &cmd, CompletionEngine engine,
         uint64_t resource_mask, CompletionCommitAcceptResp *commit_out);
     XtmO3Response runPr2Harness(

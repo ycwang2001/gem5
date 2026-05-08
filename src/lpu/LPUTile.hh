@@ -22,6 +22,7 @@ namespace lpu
 
 class CompletionTable;
 class LpuO3Bridge;
+class TensorFrontEnd;
 
 class LPUTile : public ClockedObject
 {
@@ -157,6 +158,7 @@ class LPUTile : public ClockedObject
     GmemPort gmemPort;
     EventFunctionWrapper tickEvent;
     std::unique_ptr<CompletionTable> completionTable;
+    std::unique_ptr<TensorFrontEnd> tensorFrontEnd;
     std::unique_ptr<LpuO3Bridge> o3Bridge;
 
     Addr smemBase;

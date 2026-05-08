@@ -4,6 +4,7 @@
 #include "debug/LpuDrain.hh"
 #include "debug/LpuSMEM.hh"
 #include "debug/LpuTrace.hh"
+#include "lpu/frontend/TensorFrontEnd.hh"
 #include "lpu/o3/LpuO3Bridge.hh"
 #include "lpu/state/completion_table.hh"
 #include "mem/packet.hh"
@@ -154,6 +155,8 @@ LPUTile::LPUTile(const Params &p)
       tickEvent([this]{ processTick(); }, name() + ".tick"),
       completionTable(std::make_unique<CompletionTable>(
           name() + ".completion", p.completion_entries, this)),
+      tensorFrontEnd(std::make_unique<TensorFrontEnd>(
+          name() + ".tfe", *completionTable)),
       o3Bridge(std::make_unique<LpuO3Bridge>(*this)),
       smemBase(p.smem_base),
       smemSize(p.smem_size),

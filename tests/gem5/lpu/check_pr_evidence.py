@@ -1334,13 +1334,25 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
                 )
 
     lpu_hh = repo_root / "src" / "lpu" / "LPUTile.hh"
-    if lpu_hh.is_file() and "std::unique_ptr<CompletionTable>" not in read_text(lpu_hh):
-        add_failure(
-            failures,
-            "pr2-evidence",
-            "src/lpu/LPUTile.hh",
-            "missing LPUTile CompletionTable ownership",
-        )
+    if lpu_hh.is_file():
+        text = read_text(lpu_hh)
+        for marker, detail in (
+            (
+                "std::unique_ptr<CompletionTable>",
+                "missing LPUTile CompletionTable ownership",
+            ),
+            (
+                "std::unique_ptr<TensorFrontEnd>",
+                "missing LPUTile TensorFrontEnd ownership",
+            ),
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr2-evidence",
+                    "src/lpu/LPUTile.hh",
+                    detail,
+                )
 
     lpu_cc = repo_root / "src" / "lpu" / "LPUTile.cc"
     if lpu_cc.is_file():
@@ -1352,6 +1364,7 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
             "completionTable->unserialize(cp)",
             "completionTable->evaluate()",
             "completionTable->commitTick()",
+            "std::make_unique<TensorFrontEnd>",
             "scheduleTickIfNeeded",
         ):
             if marker not in text:
@@ -1361,6 +1374,60 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
                     "src/lpu/LPUTile.cc",
                     f"missing LPUTile CompletionTable hook {marker}",
                 )
+
+    tfe_hh = repo_root / "src" / "lpu" / "frontend" / "TensorFrontEnd.hh"
+    if tfe_hh.is_file():
+        text = read_text(tfe_hh)
+        for marker in (
+            "class TensorFrontEnd",
+            "TensorFrontEndTcpReq",
+            "TensorFrontEndAcceptResp",
+            "TfeAcceptBundle",
+            "TcpQueueReservation",
+            "CompletionReservation",
+            "acceptTcp",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr2-evidence",
+                    "src/lpu/frontend/TensorFrontEnd.hh",
+                    f"missing TensorFrontEnd interface marker {marker}",
+                )
+    else:
+        add_failure(
+            failures,
+            "pr2-evidence",
+            "src/lpu/frontend/TensorFrontEnd.hh",
+            "missing TensorFrontEnd owner header",
+        )
+
+    tfe_cc = repo_root / "src" / "lpu" / "frontend" / "TensorFrontEnd.cc"
+    if tfe_cc.is_file():
+        text = read_text(tfe_cc)
+        for marker in (
+            "completionTable.reserveAccept",
+            "completionTable.commitAccept",
+            "completionTable.abortAccept",
+            "reserveTcpQueue",
+            "commitTcpQueueReservation",
+            "bundle.downstreamReservationsCommitted()",
+            "T5 commits PR2 TCP queue reservation bundle",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr2-evidence",
+                    "src/lpu/frontend/TensorFrontEnd.cc",
+                    f"missing TensorFrontEnd accept-bundle marker {marker}",
+                )
+    else:
+        add_failure(
+            failures,
+            "pr2-evidence",
+            "src/lpu/frontend/TensorFrontEnd.cc",
+            "missing TensorFrontEnd owner source",
+        )
 
     bridge_cc = repo_root / "src" / "lpu" / "o3" / "LpuO3Bridge.cc"
     if bridge_cc.is_file():
@@ -1378,6 +1445,8 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
             "Token{static_cast<uint64_t>(cmd.rs1)}",
             "tqueryStatusWord",
             "tqueryErrcodeShift",
+            "tensorFrontEnd->acceptTcp",
+            "acceptTcpReservationForPr2Harness",
         ):
             if marker not in text:
                 add_failure(
@@ -1386,6 +1455,18 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
                     "src/lpu/o3/LpuO3Bridge.cc",
                     f"missing bridge CompletionTable marker {marker}",
                 )
+        if not re.search(
+            r"case XtmOpcode::Tcp:.*?pr2HarnessMode.*?"
+            r"tensorFrontEnd->acceptTcp",
+            text,
+            re.DOTALL,
+        ):
+            add_failure(
+                failures,
+                "pr2-evidence",
+                "src/lpu/o3/LpuO3Bridge.cc",
+                "normal tcp path must route through TensorFrontEnd owner",
+            )
         if "synthetic token" in text:
             add_failure(
                 failures,
