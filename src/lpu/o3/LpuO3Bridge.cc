@@ -122,6 +122,7 @@ bridgeHeader(const XtmO3Command &cmd, const char *dest)
     header.copyMovePolicy = "copy-scalar-operands";
     header.readyTick = curTick();
     header.tid = cmd.tid;
+    header.contextId = cmd.contextId;
     header.seqNum = cmd.seqNum;
     header.debugId = debugIdFor(cmd);
     return header;
@@ -333,7 +334,8 @@ LpuO3Bridge::runPr2Harness(
 
     const uint64_t resource_mask =
         (mode == Pr2HarnessMode::ReleaseGated ||
-         mode == Pr2HarnessMode::ObserveThenReleaseReuse) ? 0x1 : 0;
+         mode == Pr2HarnessMode::ObserveThenReleaseReuse ||
+         mode == Pr2HarnessMode::DoneErrObserveThenReleaseReuse) ? 0x1 : 0;
     CompletionCommitAcceptResp commit_resp;
     auto accept_resp = acceptTcpReservationForPr2Harness(
         cmd, CompletionEngine::Tcp, resource_mask, &commit_resp);
@@ -497,6 +499,77 @@ LpuO3Bridge::runPr2Harness(
             }
             ++owner.stats.o3.xtmAccepted;
             auto response = completed(1, true);
+            recordAccepted(cmd, response);
+            return response;
+        }
+      case Pr2HarnessMode::DoneErrObserveThenReleaseReuse:
+        if (update(CompletionUpdateKind::RuntimeErrorPendingVis,
+                   LpuErrorCode::AsyncRuntimeFault).status !=
+                LpuStatus::Accept ||
+            update(CompletionUpdateKind::VisDoneErr,
+                   LpuErrorCode::AsyncRuntimeFault).status !=
+                LpuStatus::Accept) {
+            scheduleOwnerTick();
+            return syncFault(
+                cmd, "PR2 done-err observe-then-release update failed");
+        }
+        owner.processTick();
+        {
+            CompletionQueryReq query_req;
+            query_req.header = bridgeHeader(cmd, "CompletionTable");
+            query_req.token = token;
+            query_req.observeTerminal = false;
+            auto first = owner.completionTable->query(query_req);
+
+            CompletionQueryReq observe_req = query_req;
+            observe_req.observeTerminal = true;
+            auto second = owner.completionTable->query(observe_req);
+            auto recycle_before_release =
+                owner.completionTable->tryRecycleObserved(token);
+            if (first.status != LpuStatus::DoneErr ||
+                second.status != LpuStatus::DoneErr ||
+                first.errcode != LpuErrorCode::AsyncRuntimeFault ||
+                second.errcode != LpuErrorCode::AsyncRuntimeFault ||
+                !second.observedThisCycle ||
+                recycle_before_release.status != LpuStatus::Stall) {
+                scheduleOwnerTick();
+                return syncFault(
+                    cmd, "PR2 done-err observe-then-release observe failed");
+            }
+            owner.processTick();
+            if (update(CompletionUpdateKind::ReleaseAck, LpuErrorCode::None,
+                       resource_mask).status != LpuStatus::Accept) {
+                scheduleOwnerTick();
+                return syncFault(
+                    cmd, "PR2 done-err observe-then-release ack failed");
+            }
+            owner.processTick();
+
+            CompletionQueryReq stale_req = query_req;
+            stale_req.observeTerminal = true;
+            auto stale = owner.completionTable->query(stale_req);
+            if (stale.status != LpuStatus::Reject) {
+                scheduleOwnerTick();
+                return syncFault(
+                    cmd, "PR2 done-err observe-then-release stale missing");
+            }
+            owner.processTick();
+
+            CompletionCommitAcceptResp second_commit_resp;
+            auto second_accept_resp = acceptTcpReservationForPr2Harness(
+                cmd, CompletionEngine::Tcp, 0, &second_commit_resp);
+            if (second_accept_resp.result != XtmO3Result::Completed ||
+                second_commit_resp.publishedToken.bits == token.bits) {
+                scheduleOwnerTick();
+                return syncFault(
+                    cmd, "PR2 done-err observe-then-release reuse failed");
+            }
+            ++owner.stats.o3.xtmAccepted;
+            auto response = completed(
+                static_cast<RegVal>(2) |
+                (static_cast<RegVal>(LpuErrorCode::AsyncRuntimeFault)
+                 << tqueryErrcodeShift),
+                true);
             recordAccepted(cmd, response);
             return response;
         }

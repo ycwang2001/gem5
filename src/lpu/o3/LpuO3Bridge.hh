@@ -36,6 +36,7 @@ enum class Pr2HarnessMode : uint64_t
     AbortThenCommit = 0x505232000000000dULL,
     DoneErrDoubleObserver = 0x505232000000000eULL,
     ObserveThenReleaseReuse = 0x505232000000000fULL,
+    DoneErrObserveThenReleaseReuse = 0x5052320000000010ULL,
 };
 
 class LpuO3Bridge

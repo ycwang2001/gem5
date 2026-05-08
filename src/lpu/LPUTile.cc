@@ -305,7 +305,13 @@ LPUTile::drain()
 void
 LPUTile::drainResume()
 {
-    DPRINTF(LpuDrain, "LPUTile shell drain resume\n");
+    if (completionTable->hasSerializableLiveState()) {
+        DPRINTF(LpuDrain,
+                "LPUTile drain resume reschedules restored LPU work\n");
+        scheduleTickIfNeeded();
+    } else {
+        DPRINTF(LpuDrain, "LPUTile drain resume with no restored work\n");
+    }
 }
 
 void

@@ -204,6 +204,7 @@ class CompletionTable : public LpuClockedModule
     CompletionRecycleResp tryRecycleObserved(const Token &token);
     CompletionTokenSnapshot peekToken(const Token &token) const;
     bool hasPendingCommit() const;
+    bool hasSerializableLiveState() const;
 
     void evaluate() override;
     void commitTick() override;
@@ -232,6 +233,7 @@ class CompletionTable : public LpuClockedModule
         uint8_t flags = 0;
         TfeAcceptId acceptId = 0;
         RobKey robKey;
+        ContextID contextId = InvalidContextID;
         bool valid = false;
         bool observed = false;
         LpuErrorCode errcode = LpuErrorCode::None;

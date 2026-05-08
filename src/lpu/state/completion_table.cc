@@ -201,8 +201,12 @@ bool
 CompletionTable::tokenMatchesHeader(
     const CompletionSlot &slot, const LpuReqHeader &header) const
 {
-    return header.tid == InvalidThreadID || slot.robKey.tid == InvalidThreadID ||
-        header.tid == slot.robKey.tid;
+    const bool tid_matches = header.tid == InvalidThreadID ||
+        slot.robKey.tid == InvalidThreadID || header.tid == slot.robKey.tid;
+    const bool context_matches = header.contextId == InvalidContextID ||
+        slot.contextId == InvalidContextID ||
+        header.contextId == slot.contextId;
+    return tid_matches && context_matches;
 }
 
 CompletionReservation
@@ -335,6 +339,7 @@ CompletionTable::applyReserveIntent(
     slot.flags = intent.req.tokenFlags;
     slot.acceptId = intent.req.acceptId;
     slot.robKey = intent.req.robKey;
+    slot.contextId = intent.req.header.contextId;
     slot.resourceMask = intent.req.resourceMask;
     slot.rangeDigest = intent.req.rangeDigest;
     slot.debugId = intent.req.header.debugId;
@@ -419,26 +424,29 @@ CompletionTable::applyUpdateIntent(
         }
         break;
       case CompletionUpdateKind::VisDoneErr:
+        {
         slot->state = SlotState::VisDoneDoneErr;
         slot->errcode = intent.req.errcode == LpuErrorCode::None ?
             (slot->errcode == LpuErrorCode::None ?
              LpuErrorCode::AsyncRuntimeFault : slot->errcode) :
             intent.req.errcode;
         slot->visDoneTick = curTick();
-        if (terrStickyForTid(state, intent.req.header.tid)) {
+        const ThreadID owner_tid = slot->robKey.tid;
+        if (terrStickyForTid(state, owner_tid)) {
             if (count_stats) {
                 ++pendingCommit.stats.terrMirrorSuppressed;
             }
         } else {
-            setTerrStickyForTid(state, intent.req.header.tid);
+            setTerrStickyForTid(state, owner_tid);
             state.terrMirrorQueue.push_back(TerrMirrorEvent{
-                intent.req.header.tid, intent.req.token, slot->errcode,
+                owner_tid, intent.req.token, slot->errcode,
                 slot->debugId, curTick()});
             if (count_stats) {
                 ++pendingCommit.stats.terrMirrorEvents;
             }
         }
         break;
+        }
       case CompletionUpdateKind::ReleaseAck:
         slot->resourceMask &= ~intent.req.releaseMask;
         break;
@@ -1023,11 +1031,26 @@ CompletionTable::drain()
         return DrainState::Draining;
     }
     for (const auto &slot : slots) {
-        if (slot.state != SlotState::Free) {
+        if (slot.state == SlotState::ReservedNonVisible) {
             return DrainState::Draining;
         }
     }
     return DrainState::Drained;
+}
+
+bool
+CompletionTable::hasSerializableLiveState() const
+{
+    if (!terrMirrorQueue.empty() || terrStickyPending) {
+        return true;
+    }
+    for (const auto &slot : slots) {
+        if (slot.state != SlotState::Free &&
+            slot.state != SlotState::ReservedNonVisible) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void
@@ -1041,6 +1064,7 @@ CompletionTable::serialize(CheckpointOut &cp) const
     std::vector<uint64_t> slotAcceptId;
     std::vector<uint64_t> slotRobTid;
     std::vector<uint64_t> slotRobSeqNum;
+    std::vector<uint64_t> slotContextId;
     std::vector<uint64_t> slotTid;
     std::vector<uint64_t> slotSeqNum;
     std::vector<uint64_t> slotDebugTokenBits;
@@ -1064,6 +1088,7 @@ CompletionTable::serialize(CheckpointOut &cp) const
         slotAcceptId.push_back(slot.acceptId);
         slotRobTid.push_back(slot.robKey.tid);
         slotRobSeqNum.push_back(slot.robKey.seqNum);
+        slotContextId.push_back(slot.contextId);
         slotTid.push_back(slot.debugId.tid);
         slotSeqNum.push_back(slot.debugId.seqNum);
         slotDebugTokenBits.push_back(slot.debugId.tokenBits);
@@ -1123,6 +1148,7 @@ CompletionTable::serialize(CheckpointOut &cp) const
     arrayParamOut(cp, "completionSlotAcceptId", slotAcceptId);
     arrayParamOut(cp, "completionSlotRobTid", slotRobTid);
     arrayParamOut(cp, "completionSlotRobSeqNum", slotRobSeqNum);
+    arrayParamOut(cp, "completionSlotContextId", slotContextId);
     arrayParamOut(cp, "completionSlotTid", slotTid);
     arrayParamOut(cp, "completionSlotSeqNum", slotSeqNum);
     arrayParamOut(cp, "completionSlotDebugTokenBits", slotDebugTokenBits);
@@ -1169,6 +1195,7 @@ CompletionTable::unserialize(CheckpointIn &cp)
     std::vector<uint64_t> slotAcceptId;
     std::vector<uint64_t> slotRobTid;
     std::vector<uint64_t> slotRobSeqNum;
+    std::vector<uint64_t> slotContextId;
     std::vector<uint64_t> slotTid;
     std::vector<uint64_t> slotSeqNum;
     std::vector<uint64_t> slotDebugTokenBits;
@@ -1212,6 +1239,7 @@ CompletionTable::unserialize(CheckpointIn &cp)
     arrayParamIn(cp, "completionSlotAcceptId", slotAcceptId);
     arrayParamIn(cp, "completionSlotRobTid", slotRobTid);
     arrayParamIn(cp, "completionSlotRobSeqNum", slotRobSeqNum);
+    arrayParamIn(cp, "completionSlotContextId", slotContextId);
     arrayParamIn(cp, "completionSlotTid", slotTid);
     arrayParamIn(cp, "completionSlotSeqNum", slotSeqNum);
     arrayParamIn(cp, "completionSlotDebugTokenBits", slotDebugTokenBits);
@@ -1250,7 +1278,9 @@ CompletionTable::unserialize(CheckpointIn &cp)
     fatal_if(slotState.size() != expected || slotEpoch.size() != expected ||
              slotEngine.size() != expected || slotFlags.size() != expected ||
              slotAcceptId.size() != expected || slotRobTid.size() != expected ||
-             slotRobSeqNum.size() != expected || slotTid.size() != expected ||
+             slotRobSeqNum.size() != expected ||
+             slotContextId.size() != expected ||
+             slotTid.size() != expected ||
              slotSeqNum.size() != expected ||
              slotDebugTokenBits.size() != expected ||
              slotDebugDescriptorId.size() != expected ||
@@ -1275,6 +1305,7 @@ CompletionTable::unserialize(CheckpointIn &cp)
         slot.acceptId = slotAcceptId[i];
         slot.robKey.tid = static_cast<ThreadID>(slotRobTid[i]);
         slot.robKey.seqNum = static_cast<InstSeqNum>(slotRobSeqNum[i]);
+        slot.contextId = static_cast<ContextID>(slotContextId[i]);
         slot.debugId.tid = static_cast<ThreadID>(slotTid[i]);
         slot.debugId.seqNum = static_cast<InstSeqNum>(slotSeqNum[i]);
         slot.debugId.tokenBits = slotDebugTokenBits[i];

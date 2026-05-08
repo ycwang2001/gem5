@@ -19,6 +19,9 @@ parser.add_argument("--binary-args", nargs="*", default=[])
 parser.add_argument("--max-tick", type=int, default=1000000)
 parser.add_argument("--instantiate-only", action="store_true")
 parser.add_argument("--smem-base", default="0x40000000")
+parser.add_argument("--checkpoint-at-tick", type=int, default=0)
+parser.add_argument("--checkpoint-dir", default=None)
+parser.add_argument("--checkpoint-restore", default=None)
 args = parser.parse_args()
 
 system = System()
@@ -57,11 +60,18 @@ system.cpu.workload = process
 system.cpu.createThreads()
 
 root = Root(full_system=False, system=system)
-m5.instantiate()
+m5.instantiate(args.checkpoint_restore)
 
 if args.instantiate_only:
     print("LPUTile PR0 config instantiated")
 else:
     print("Beginning LPUTile PR0 smoke simulation")
+    if args.checkpoint_at_tick:
+        exit_event = m5.simulate(args.checkpoint_at_tick)
+        print(f"Checkpoint trigger @ tick {m5.curTick()} because {exit_event.getCause()}")
+        if args.checkpoint_dir is None:
+            raise RuntimeError("--checkpoint-dir is required with --checkpoint-at-tick")
+        m5.checkpoint(args.checkpoint_dir)
+        print(f"LPUTile checkpoint saved to {args.checkpoint_dir}")
     exit_event = m5.simulate(args.max_tick)
     print(f"Exiting @ tick {m5.curTick()} because {exit_event.getCause()}")

@@ -110,6 +110,7 @@ struct LpuReqHeader
     Tick readyTick = 0;
     Tick deadlineTick = 0;
     ThreadID tid = InvalidThreadID;
+    ContextID contextId = InvalidContextID;
     InstSeqNum seqNum = 0;
     DebugId debugId;
     LpuBackpressureClass backpressure = LpuBackpressureClass::None;
@@ -139,6 +140,7 @@ struct LpuRespHeader
     Tick readyTick = 0;
     Tick retryAfter = 0;
     ThreadID tid = InvalidThreadID;
+    ContextID contextId = InvalidContextID;
     InstSeqNum seqNum = 0;
     DebugId debugId;
     LpuStatus status = LpuStatus::Reject;

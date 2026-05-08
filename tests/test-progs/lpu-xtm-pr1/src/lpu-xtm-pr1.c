@@ -22,6 +22,7 @@ static volatile uint64_t youngerSquashGateDenominator = 97;
 #define PR2_HARNESS_ABORT_THEN_COMMIT 0x505232000000000dULL
 #define PR2_HARNESS_DONE_ERR_DOUBLE_OBSERVER 0x505232000000000eULL
 #define PR2_HARNESS_OBSERVE_THEN_RELEASE_REUSE 0x505232000000000fULL
+#define PR2_HARNESS_DONE_ERR_OBSERVE_THEN_RELEASE_REUSE 0x5052320000000010ULL
 
 #define XTM_TQUERY_STATE_MASK 0x3ULL
 #define XTM_TQUERY_ERRCODE_SHIFT 8
@@ -489,6 +490,21 @@ runTwaitDoneOk(void)
 }
 
 static int
+runTwaitDoneOkGuest(void)
+{
+    uint64_t token = xtmTcp(PR2_HARNESS_DONE_OK);
+    xtmTwait(token);
+    uint64_t next = xtmTcp(0);
+
+    if (token == 0 || next == 0 || next == token) {
+        return 34;
+    }
+
+    emitMsg("twait-done-ok-guest\n");
+    return 0;
+}
+
+static int
 runStaleAfterReuse(void)
 {
     uint64_t state = xtmTcp(PR2_HARNESS_STALE_AFTER_REUSE);
@@ -511,6 +527,20 @@ runObserveThenReleaseReuse(void)
     }
 
     emitMsg("observe-then-release-reuse-ok\n");
+    return 0;
+}
+
+static int
+runDoneErrObserveThenReleaseReuse(void)
+{
+    uint64_t status = xtmTcp(PR2_HARNESS_DONE_ERR_OBSERVE_THEN_RELEASE_REUSE);
+
+    if (tqueryState(status) != XTM_TQUERY_DONE_ERR ||
+        tqueryErrcode(status) != PR2_ERRCODE_ASYNC_RUNTIME_FAULT) {
+        return 33;
+    }
+
+    emitMsg("done-err-observe-then-release-reuse-ok\n");
     return 0;
 }
 
@@ -627,11 +657,17 @@ main(int argc, char **argv)
     if (strcmp(mode, "twait-done-ok") == 0) {
         return runTwaitDoneOk();
     }
+    if (strcmp(mode, "twait-done-ok-guest") == 0) {
+        return runTwaitDoneOkGuest();
+    }
     if (strcmp(mode, "stale-after-reuse") == 0) {
         return runStaleAfterReuse();
     }
     if (strcmp(mode, "observe-then-release-reuse") == 0) {
         return runObserveThenReleaseReuse();
+    }
+    if (strcmp(mode, "done-err-observe-then-release-reuse") == 0) {
+        return runDoneErrObserveThenReleaseReuse();
     }
     if (strcmp(mode, "missing-downstream-ack") == 0) {
         return runMissingDownstreamAck();

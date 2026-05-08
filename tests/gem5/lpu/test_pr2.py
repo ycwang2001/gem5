@@ -392,6 +392,20 @@ pr2_lifecycle_config(
 )
 
 pr2_lifecycle_config(
+    "lpu_pr2_done_err_observe_then_release_reuse",
+    "done-err-observe-then-release-reuse",
+    r"done-err-observe-then-release-reuse-ok",
+    (
+        ("reserveAccepted", "2"),
+        ("tokensCommitted", "2"),
+        ("queryDoneErr", "2"),
+        ("terrMirrorEvents", "1"),
+        ("terrMirrorSuppressed", "0"),
+        ("staleTokenRejects", "1"),
+    ),
+)
+
+pr2_lifecycle_config(
     "lpu_pr2_direct_vis_done_ok_rejected",
     "direct-vis-done-ok",
     r"direct-vis-done-ok-reject-ok",
@@ -436,6 +450,18 @@ pr2_lifecycle_config(
     (
         ("reserveAccepted", "1"),
         ("tokensCommitted", "1"),
+        ("queryDoneOk", "1"),
+        ("staleTokenRejects", "0"),
+    ),
+)
+
+pr2_lifecycle_config(
+    "lpu_pr2_real_guest_twait_terminal_observe_recycle",
+    "twait-done-ok-guest",
+    r"twait-done-ok-guest",
+    (
+        ("reserveAccepted", "2"),
+        ("tokensCommitted", "2"),
         ("queryDoneOk", "1"),
         ("staleTokenRejects", "0"),
     ),
