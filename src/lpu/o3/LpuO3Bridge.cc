@@ -17,6 +17,18 @@ namespace lpu
 namespace
 {
 
+constexpr RegVal pr2HarnessMask = 0xffffffff00000000ULL;
+constexpr RegVal pr2HarnessBase = 0x5052320000000000ULL;
+
+Pr2HarnessMode
+pr2HarnessMode(RegVal descriptor)
+{
+    if ((descriptor & pr2HarnessMask) != pr2HarnessBase) {
+        return Pr2HarnessMode::None;
+    }
+    return static_cast<Pr2HarnessMode>(descriptor);
+}
+
 RiscvISA::ExtMachInst
 rawXtmInst(RegVal raw)
 {
@@ -100,6 +112,198 @@ acceptIdFor(const XtmO3Command &cmd)
 
 LpuO3Bridge::LpuO3Bridge(LPUTile &owner) : owner(owner)
 {
+}
+
+void
+LpuO3Bridge::scheduleOwnerTick()
+{
+    owner.scheduleTickIfNeeded();
+}
+
+CompletionReserveReq
+LpuO3Bridge::makeReserveReq(
+    const XtmO3Command &cmd, CompletionEngine engine,
+    uint64_t resource_mask) const
+{
+    CompletionReserveReq req;
+    req.header = bridgeHeader(cmd, "CompletionTable");
+    req.acceptId = acceptIdFor(cmd);
+    req.robKey = RobKey{cmd.tid, cmd.seqNum};
+    req.engine = engine;
+    req.resourceMask = resource_mask;
+    return req;
+}
+
+CompletionUpdateReq
+LpuO3Bridge::makeUpdateReq(
+    const XtmO3Command &cmd, Token token,
+    CompletionUpdateKind kind, LpuErrorCode errcode,
+    uint64_t release_mask) const
+{
+    CompletionUpdateReq req;
+    req.header = bridgeHeader(cmd, "CompletionTable");
+    req.token = token;
+    req.kind = kind;
+    req.errcode = errcode;
+    req.releaseMask = release_mask;
+    return req;
+}
+
+XtmO3Response
+LpuO3Bridge::acceptTcpReservation(
+    const XtmO3Command &cmd, CompletionEngine engine,
+    uint64_t resource_mask, CompletionCommitAcceptResp *commit_out)
+{
+    auto reserve_req = makeReserveReq(cmd, engine, resource_mask);
+    auto reserve_resp = owner.completionTable->reserveAccept(reserve_req);
+    if (reserve_resp.status == LpuStatus::Stall) {
+        scheduleOwnerTick();
+        ++owner.stats.o3.xtmRetries;
+        ++owner.stats.o3.commitStallAccept;
+        DPRINTF(LpuO3,
+                "XTM tcp waits for CompletionTable slot "
+                "[tid:%u] [sn:%llu]\n",
+                cmd.tid, cmd.seqNum);
+        recordRetry(cmd, XtmCommitStallReason::CompletionSlotUnavailable);
+        return retryLater(XtmCommitStallReason::CompletionSlotUnavailable);
+    }
+    if (reserve_resp.status != LpuStatus::Accept) {
+        scheduleOwnerTick();
+        eraseRobKey(cmd.tid, cmd.seqNum);
+        return syncFault(cmd, "XTM tcp CompletionTable reserve failed");
+    }
+
+    CompletionCommitAcceptReq commit_req;
+    commit_req.header = bridgeHeader(cmd, "CompletionTable");
+    commit_req.acceptId = reserve_req.acceptId;
+    commit_req.robKey = reserve_req.robKey;
+    commit_req.provisionalToken = reserve_resp.reservation.provisionalToken;
+    commit_req.reservation = reserve_resp.reservation;
+    commit_req.downstreamReservationsCommitted = true;
+    commit_req.debugId = reserve_resp.debugId;
+
+    auto commit_resp = owner.completionTable->commitAccept(commit_req);
+    if (commit_resp.status != LpuStatus::Accept) {
+        CompletionAbortAcceptReq abort_req;
+        abort_req.header = bridgeHeader(cmd, "CompletionTable");
+        abort_req.acceptId = reserve_req.acceptId;
+        abort_req.robKey = reserve_req.robKey;
+        abort_req.provisionalToken = reserve_resp.reservation.provisionalToken;
+        abort_req.reservation = reserve_resp.reservation;
+        abort_req.reason = TfeReservationAbortReason::Reject;
+        abort_req.debugId = reserve_resp.debugId;
+        owner.completionTable->abortAccept(abort_req);
+        scheduleOwnerTick();
+        eraseRobKey(cmd.tid, cmd.seqNum);
+        return syncFault(cmd, "XTM tcp CompletionTable commit failed");
+    }
+
+    if (commit_out != nullptr) {
+        *commit_out = commit_resp;
+    }
+    return completed(commit_resp.publishedToken.bits, true);
+}
+
+XtmO3Response
+LpuO3Bridge::runPr2Harness(
+    const XtmO3Command &cmd, Pr2HarnessMode mode)
+{
+    if (mode == Pr2HarnessMode::ReserveAbort) {
+        auto reserve_req = makeReserveReq(cmd, CompletionEngine::Tcp, 0);
+        auto reserve_resp = owner.completionTable->reserveAccept(reserve_req);
+        if (reserve_resp.status != LpuStatus::Accept) {
+            scheduleOwnerTick();
+            return syncFault(cmd, "PR2 reserve-abort harness reserve failed");
+        }
+
+        CompletionAbortAcceptReq abort_req;
+        abort_req.header = bridgeHeader(cmd, "CompletionTable");
+        abort_req.acceptId = reserve_req.acceptId;
+        abort_req.robKey = reserve_req.robKey;
+        abort_req.provisionalToken = reserve_resp.reservation.provisionalToken;
+        abort_req.reservation = reserve_resp.reservation;
+        abort_req.reason = TfeReservationAbortReason::Reject;
+        abort_req.debugId = reserve_resp.debugId;
+        auto abort_resp = owner.completionTable->abortAccept(abort_req);
+        scheduleOwnerTick();
+        if (abort_resp.status != LpuStatus::Accept) {
+            return syncFault(cmd, "PR2 reserve-abort harness abort failed");
+        }
+        ++owner.stats.o3.xtmAccepted;
+        auto response = completed(reserve_resp.reservation.provisionalToken.bits,
+                                  true);
+        recordAccepted(cmd, response);
+        return response;
+    }
+
+    const uint64_t resource_mask =
+        mode == Pr2HarnessMode::ReleaseGated ? 0x1 : 0;
+    CompletionCommitAcceptResp commit_resp;
+    auto accept_resp = acceptTcpReservation(
+        cmd, CompletionEngine::Tcp, resource_mask, &commit_resp);
+    if (accept_resp.result != XtmO3Result::Completed) {
+        return accept_resp;
+    }
+
+    const Token token = commit_resp.publishedToken;
+    auto update = [this, &cmd, token](
+        CompletionUpdateKind kind, LpuErrorCode errcode = LpuErrorCode::None,
+        uint64_t release_mask = 0) {
+        return owner.completionTable->tryUpdate(
+            makeUpdateReq(cmd, token, kind, errcode, release_mask));
+    };
+
+    switch (mode) {
+      case Pr2HarnessMode::DoneOk:
+        if (update(CompletionUpdateKind::ExecDone).status !=
+            LpuStatus::Accept ||
+            update(CompletionUpdateKind::VisDoneOk).status !=
+            LpuStatus::Accept) {
+            scheduleOwnerTick();
+            return syncFault(cmd, "PR2 done-ok harness update failed");
+        }
+        break;
+      case Pr2HarnessMode::ExecDoneOnly:
+        if (update(CompletionUpdateKind::ExecDone).status !=
+            LpuStatus::Accept) {
+            scheduleOwnerTick();
+            return syncFault(cmd, "PR2 exec-done harness update failed");
+        }
+        break;
+      case Pr2HarnessMode::DoneErr:
+        if (update(CompletionUpdateKind::RuntimeErrorPendingVis,
+                   LpuErrorCode::AsyncRuntimeFault).status !=
+            LpuStatus::Accept ||
+            update(CompletionUpdateKind::VisDoneErr,
+                   LpuErrorCode::AsyncRuntimeFault).status !=
+            LpuStatus::Accept) {
+            scheduleOwnerTick();
+            return syncFault(cmd, "PR2 done-err harness update failed");
+        }
+        break;
+      case Pr2HarnessMode::ReleaseGated:
+        if (update(CompletionUpdateKind::ExecDone).status !=
+            LpuStatus::Accept ||
+            update(CompletionUpdateKind::VisDoneOk).status !=
+            LpuStatus::Reject ||
+            update(CompletionUpdateKind::ReleaseAck, LpuErrorCode::None,
+                   resource_mask).status != LpuStatus::Accept ||
+            update(CompletionUpdateKind::VisDoneOk).status !=
+            LpuStatus::Accept) {
+            scheduleOwnerTick();
+            return syncFault(cmd, "PR2 release-gated harness update failed");
+        }
+        break;
+      case Pr2HarnessMode::None:
+      case Pr2HarnessMode::ReserveAbort:
+        break;
+    }
+
+    scheduleOwnerTick();
+    ++owner.stats.o3.xtmAccepted;
+    auto response = completed(token.bits, true);
+    recordAccepted(cmd, response);
+    return response;
 }
 
 LpuO3Bridge::XtmAttemptRecord &
@@ -252,58 +456,19 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
 
       case XtmOpcode::Tcp:
         {
-            CompletionReserveReq reserve_req;
-            reserve_req.header = bridgeHeader(cmd, "CompletionTable");
-            reserve_req.acceptId = acceptIdFor(cmd);
-            reserve_req.robKey = RobKey{cmd.tid, cmd.seqNum};
-            reserve_req.engine = CompletionEngine::Tcp;
-
-            auto reserve_resp =
-                owner.completionTable->reserveAccept(reserve_req);
-            if (reserve_resp.status == LpuStatus::Stall) {
-                ++owner.stats.o3.xtmRetries;
-                ++owner.stats.o3.commitStallAccept;
-                DPRINTF(LpuO3,
-                        "XTM tcp waits for CompletionTable slot "
-                        "[tid:%u] [sn:%llu]\n",
-                        cmd.tid, cmd.seqNum);
-                recordRetry(cmd,
-                    XtmCommitStallReason::CompletionSlotUnavailable);
-                return retryLater(
-                    XtmCommitStallReason::CompletionSlotUnavailable);
-            }
-            if (reserve_resp.status != LpuStatus::Accept) {
-                eraseRobKey(cmd.tid, cmd.seqNum);
-                return syncFault(cmd, "XTM tcp CompletionTable reserve failed");
+            if (auto mode = pr2HarnessMode(cmd.rs1);
+                mode != Pr2HarnessMode::None) {
+                return runPr2Harness(cmd, mode);
             }
 
-            CompletionCommitAcceptReq commit_req;
-            commit_req.header = bridgeHeader(cmd, "CompletionTable");
-            commit_req.acceptId = reserve_req.acceptId;
-            commit_req.robKey = reserve_req.robKey;
-            commit_req.provisionalToken =
-                reserve_resp.reservation.provisionalToken;
-            commit_req.reservation = reserve_resp.reservation;
-            commit_req.downstreamReservationsCommitted = true;
-            commit_req.debugId = reserve_resp.debugId;
-
-            auto commit_resp =
-                owner.completionTable->commitAccept(commit_req);
-            if (commit_resp.status != LpuStatus::Accept) {
-                CompletionAbortAcceptReq abort_req;
-                abort_req.header = bridgeHeader(cmd, "CompletionTable");
-                abort_req.acceptId = reserve_req.acceptId;
-                abort_req.robKey = reserve_req.robKey;
-                abort_req.provisionalToken =
-                    reserve_resp.reservation.provisionalToken;
-                abort_req.reservation = reserve_resp.reservation;
-                abort_req.reason = TfeReservationAbortReason::Reject;
-                abort_req.debugId = reserve_resp.debugId;
-                owner.completionTable->abortAccept(abort_req);
-                eraseRobKey(cmd.tid, cmd.seqNum);
-                return syncFault(cmd, "XTM tcp CompletionTable commit failed");
+            CompletionCommitAcceptResp commit_resp;
+            auto accept_resp = acceptTcpReservation(
+                cmd, CompletionEngine::Tcp, 0, &commit_resp);
+            if (accept_resp.result != XtmO3Result::Completed) {
+                return accept_resp;
             }
 
+            scheduleOwnerTick();
             ++owner.stats.o3.xtmAccepted;
             DPRINTF(LpuO3,
                     "XTM tcp accepted with CompletionTable token %#llx "
@@ -311,7 +476,7 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
                     static_cast<unsigned long long>(
                         commit_resp.publishedToken.bits),
                     cmd.tid, cmd.seqNum);
-            auto response = completed(commit_resp.publishedToken.bits, true);
+            auto response = accept_resp;
             recordAccepted(cmd, response);
             return response;
         }
@@ -322,6 +487,7 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
             wait_req.header = bridgeHeader(cmd, "CompletionTable");
             wait_req.token = Token{static_cast<uint64_t>(cmd.rs1)};
             auto wait_resp = owner.completionTable->wait(wait_req);
+            scheduleOwnerTick();
 
             if (wait_resp.status == LpuStatus::Stall) {
                 ++owner.stats.o3.xtmRetries;
@@ -353,6 +519,7 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
             query_req.token = Token{static_cast<uint64_t>(cmd.rs1)};
             query_req.observeTerminal = true;
             auto query_resp = owner.completionTable->query(query_req);
+            scheduleOwnerTick();
 
             if (query_resp.status == LpuStatus::Accept ||
                 query_resp.status == LpuStatus::DoneOk ||

@@ -1212,6 +1212,11 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
             "AllocatedBusy",
             "VisDoneDoneOk",
             "VisDoneDoneErr",
+            "CommitBundle",
+            "pendingCommit",
+            "ensureCommitBundle",
+            "CompletionTable::evaluate",
+            "CompletionTable::commitTick",
             "bumpSlotEpoch",
             "terrMirrorQueue",
             "terrMirrorSuppressed",
@@ -1227,6 +1232,28 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
                     "src/lpu/state/completion_table.cc",
                     f"missing CompletionTable behavior marker {marker}",
                 )
+        if not re.search(
+            r"CompletionTable::commitTick.*?slots\s*=\s*pendingCommit\.slots",
+            text,
+            re.DOTALL,
+        ):
+            add_failure(
+                failures,
+                "pr2-evidence",
+                "src/lpu/state/completion_table.cc",
+                "commitTick must publish the staged CompletionTable slot bundle",
+            )
+        if not re.search(
+            r"CompletionTable::query.*?stagedSlots\(\).*?markObserved",
+            text,
+            re.DOTALL,
+        ):
+            add_failure(
+                failures,
+                "pr2-evidence",
+                "src/lpu/state/completion_table.cc",
+                "terminal query must stage observation rather than mutate live state directly",
+            )
         if not re.search(
             r"CompletionTable::abortAccept.*?bumpSlotEpoch\(slot\).*?"
             r"returnSlotToFree",
@@ -1317,6 +1344,9 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
             "completionTable->drain()",
             "completionTable->serialize(cp)",
             "completionTable->unserialize(cp)",
+            "completionTable->evaluate()",
+            "completionTable->commitTick()",
+            "scheduleTickIfNeeded",
         ):
             if marker not in text:
                 add_failure(
@@ -1333,6 +1363,9 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
             "CompletionReserveReq",
             "reserveAccept",
             "commitAccept",
+            "tryUpdate",
+            "tryRecycleObserved",
+            "Pr2HarnessMode",
             "CompletionQueryReq",
             "CompletionWaitReq",
             "CompletionEngine::Tcp",
@@ -1363,6 +1396,11 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
             'lpu_completion_stat("queryBusy", "1")',
             'lpu_completion_stat("staleTokenRejects", "0")',
             "lpu_pr2_tquery_invalid_stale_token_fault",
+            "lpu_pr2_same_cycle_reserve_abort_reuse",
+            "lpu_pr2_done_ok_observe_recycle",
+            "lpu_pr2_exec_done_remains_busy",
+            "lpu_pr2_done_err_stable_no_o3_squash",
+            "lpu_pr2_release_gated_reuse",
             "lpu_pr2_completion_table_source_contract",
         ):
             if marker not in text:
@@ -1375,13 +1413,23 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
 
     xtm_guest = repo_root / "tests" / "test-progs" / "lpu-xtm-pr1" / \
         "src" / "lpu-xtm-pr1.c"
-    if xtm_guest.is_file() and "query-invalid" not in read_text(xtm_guest):
-        add_failure(
-            failures,
-            "pr2-evidence",
-            "tests/test-progs/lpu-xtm-pr1/src/lpu-xtm-pr1.c",
-            "missing PR2 invalid-token guest mode query-invalid",
-        )
+    if xtm_guest.is_file():
+        text = read_text(xtm_guest)
+        for marker in (
+            "query-invalid",
+            "reserve-abort",
+            "done-ok",
+            "exec-done-busy",
+            "done-err",
+            "release-gated",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr2-evidence",
+                    "tests/test-progs/lpu-xtm-pr1/src/lpu-xtm-pr1.c",
+                    f"missing PR2 guest mode {marker}",
+                )
 
 
 def main() -> int:

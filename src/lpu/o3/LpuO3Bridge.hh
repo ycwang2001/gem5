@@ -10,6 +10,23 @@ namespace gem5::lpu
 {
 
 class LPUTile;
+enum class CompletionEngine : uint8_t;
+enum class CompletionUpdateKind : uint8_t;
+enum class LpuErrorCode : uint8_t;
+struct CompletionCommitAcceptResp;
+struct CompletionReserveReq;
+struct CompletionUpdateReq;
+struct Token;
+
+enum class Pr2HarnessMode : uint64_t
+{
+    None = 0,
+    ReserveAbort = 0x5052320000000001ULL,
+    DoneOk = 0x5052320000000002ULL,
+    ExecDoneOnly = 0x5052320000000003ULL,
+    DoneErr = 0x5052320000000004ULL,
+    ReleaseGated = 0x5052320000000005ULL,
+};
 
 class LpuO3Bridge
 {
@@ -43,6 +60,19 @@ class LpuO3Bridge
         const XtmO3Command &cmd, XtmCommitStallReason stall_reason);
     void recordAccepted(const XtmO3Command &cmd, const XtmO3Response &resp);
     void eraseRobKey(ThreadID tid, InstSeqNum seq_num);
+    void scheduleOwnerTick();
+    CompletionReserveReq makeReserveReq(
+        const XtmO3Command &cmd, CompletionEngine engine,
+        uint64_t resource_mask) const;
+    CompletionUpdateReq makeUpdateReq(
+        const XtmO3Command &cmd, Token token,
+        CompletionUpdateKind kind, LpuErrorCode errcode,
+        uint64_t release_mask) const;
+    XtmO3Response acceptTcpReservation(
+        const XtmO3Command &cmd, CompletionEngine engine,
+        uint64_t resource_mask, CompletionCommitAcceptResp *commit_out);
+    XtmO3Response runPr2Harness(
+        const XtmO3Command &cmd, Pr2HarnessMode mode);
 
     LPUTile &owner;
     AttemptTable attempts;

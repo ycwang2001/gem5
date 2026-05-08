@@ -203,6 +203,7 @@ class CompletionTable : public LpuClockedModule
     CompletionWaitResp wait(const CompletionWaitReq &req);
     CompletionRecycleResp tryRecycleObserved(const Token &token);
     CompletionTokenSnapshot peekToken(const Token &token) const;
+    bool hasPendingCommit() const;
 
     void evaluate() override;
     void commitTick() override;
@@ -252,6 +253,39 @@ class CompletionTable : public LpuClockedModule
         Tick cycle = 0;
     };
 
+    struct CommitStatsDelta
+    {
+        uint64_t reserveAccepted = 0;
+        uint64_t tokensCommitted = 0;
+        uint64_t aborts = 0;
+        uint64_t queryBusy = 0;
+        uint64_t queryDoneOk = 0;
+        uint64_t queryDoneErr = 0;
+        uint64_t waitBusy = 0;
+        uint64_t staleTokenRejects = 0;
+        uint64_t terrMirrorEvents = 0;
+        uint64_t terrMirrorSuppressed = 0;
+    };
+
+    struct CommitBundle
+    {
+        bool active = false;
+        bool evaluated = false;
+        bool stagedReserve = false;
+        bool stagedAbort = false;
+        bool stagedCommit = false;
+        bool stagedUpdate = false;
+        bool stagedReleaseAck = false;
+        bool stagedObserve = false;
+        bool stagedRecycle = false;
+        std::vector<CompletionSlot> slots;
+        std::deque<uint16_t> freeFifo;
+        std::deque<TerrMirrorEvent> terrMirrorQueue;
+        bool terrStickyPending = false;
+        bool epochWrapBlocked = false;
+        CommitStatsDelta stats;
+    };
+
     struct CompletionStats : public statistics::Group
     {
         explicit CompletionStats(statistics::Group *parent);
@@ -280,9 +314,16 @@ class CompletionTable : public LpuClockedModule
         const LpuReqHeader &header, Token token) const;
     CompletionSlot *findLiveSlot(Token token);
     const CompletionSlot *findLiveSlot(Token token) const;
+    CompletionSlot *findSlot(
+        std::vector<CompletionSlot> &slot_state, Token token);
+    const CompletionSlot *findSlot(
+        const std::vector<CompletionSlot> &slot_state, Token token) const;
     bool tokenMatchesHeader(
         const CompletionSlot &slot, const LpuReqHeader &header) const;
     CompletionReservation makeReservation(
+        uint16_t slot) const;
+    CompletionReservation makeReservation(
+        const std::vector<CompletionSlot> &slot_state,
         uint16_t slot) const;
     bool reserveRequestMatchesSlot(
         const CompletionSlot &slot, const CompletionReserveReq &req) const;
@@ -291,7 +332,20 @@ class CompletionTable : public LpuClockedModule
         const CompletionReservation &reservation) const;
     bool bumpSlotEpoch(CompletionSlot &slot);
     void returnSlotToFree(uint16_t slot);
+    void returnSlotToFree(
+        std::vector<CompletionSlot> &slot_state,
+        std::deque<uint16_t> &free_fifo,
+        bool &epoch_wrap_blocked,
+        uint16_t slot);
     void markObserved(CompletionSlot &slot, CompletionQueryResp &resp);
+    void ensureCommitBundle();
+    std::vector<CompletionSlot> &stagedSlots();
+    const std::vector<CompletionSlot> &visibleSlots() const;
+    std::deque<uint16_t> &stagedFreeFifo();
+    std::deque<TerrMirrorEvent> &stagedTerrMirrorQueue();
+    bool &stagedTerrStickyPending();
+    bool &stagedEpochWrapBlocked();
+    void applyStatsDelta(const CommitStatsDelta &delta);
     void rebuildFreeFifo();
     bool canApplyUpdate(
         const CompletionSlot &slot, const CompletionUpdateReq &req) const;
@@ -302,6 +356,7 @@ class CompletionTable : public LpuClockedModule
     std::deque<TerrMirrorEvent> terrMirrorQueue;
     bool terrStickyPending = false;
     bool epochWrapBlocked = false;
+    CommitBundle pendingCommit;
     CompletionStats stats;
 };
 

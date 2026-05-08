@@ -144,6 +144,7 @@ class LPUTile : public ClockedObject
 
     void validateParams(const Params &p) const;
     void rejectSmemAccess(PacketPtr pkt) const;
+    void scheduleTickIfNeeded();
     void processTick();
 
     static constexpr uint32_t checkpointSchemaVersion = 1;

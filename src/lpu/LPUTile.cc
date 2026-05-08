@@ -415,9 +415,22 @@ LPUTile::rejectSmemAccess(PacketPtr pkt) const
 }
 
 void
+LPUTile::scheduleTickIfNeeded()
+{
+    if (completionTable->hasPendingCommit() && !tickEvent.scheduled()) {
+        schedule(tickEvent, clockEdge(Cycles(1)));
+    }
+}
+
+void
 LPUTile::processTick()
 {
-    panic("LPUTile shell tick should not be scheduled\n");
+    completionTable->evaluate();
+    completionTable->commitTick();
+
+    if (completionTable->hasPendingCommit()) {
+        schedule(tickEvent, clockEdge(Cycles(1)));
+    }
 }
 
 } // namespace lpu

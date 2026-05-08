@@ -7,6 +7,12 @@ static volatile uint64_t wrongPathGateDenominator = 97;
 static volatile uint64_t youngerSquashGateNumerator = 0;
 static volatile uint64_t youngerSquashGateDenominator = 97;
 
+#define PR2_HARNESS_RESERVE_ABORT 0x5052320000000001ULL
+#define PR2_HARNESS_DONE_OK 0x5052320000000002ULL
+#define PR2_HARNESS_EXEC_DONE_ONLY 0x5052320000000003ULL
+#define PR2_HARNESS_DONE_ERR 0x5052320000000004ULL
+#define PR2_HARNESS_RELEASE_GATED 0x5052320000000005ULL
+
 static void
 emitMsg(const char *msg)
 {
@@ -301,6 +307,79 @@ runQueryInvalid(void)
     return 17;
 }
 
+static int
+runReserveAbortSameTick(void)
+{
+    uint64_t provisional = xtmTcp(PR2_HARNESS_RESERVE_ABORT);
+    uint64_t token = xtmTcp(0);
+    uint64_t state = xtmTquery(provisional);
+
+    if (provisional == 0 || token == 0 || state != 0) {
+        return 18;
+    }
+
+    emitMsg("reserve-abort-reuse-ok\n");
+    return 0;
+}
+
+static int
+runDoneOkObserveRecycle(void)
+{
+    uint64_t token = xtmTcp(PR2_HARNESS_DONE_OK);
+    uint64_t state = xtmTquery(token);
+    uint64_t next = xtmTcp(0);
+
+    if (token == 0 || state != 1 || next == 0 || next == token) {
+        return 19;
+    }
+
+    emitMsg("done-ok-recycle-ok\n");
+    return 0;
+}
+
+static int
+runExecDoneBusy(void)
+{
+    uint64_t token = xtmTcp(PR2_HARNESS_EXEC_DONE_ONLY);
+    uint64_t state = xtmTquery(token);
+
+    if (token == 0 || state != 0) {
+        return 20;
+    }
+
+    emitMsg("exec-done-busy-ok\n");
+    return 0;
+}
+
+static int
+runDoneErrStable(void)
+{
+    uint64_t token = xtmTcp(PR2_HARNESS_DONE_ERR);
+    uint64_t state = xtmTquery(token);
+
+    if (token == 0 || state != 2) {
+        return 21;
+    }
+
+    emitMsg("done-err-stable-ok\n");
+    return 0;
+}
+
+static int
+runReleaseGatedReuse(void)
+{
+    uint64_t token = xtmTcp(PR2_HARNESS_RELEASE_GATED);
+    uint64_t state = xtmTquery(token);
+    uint64_t next = xtmTcp(0);
+
+    if (token == 0 || state != 1 || next == 0 || next == token) {
+        return 22;
+    }
+
+    emitMsg("release-gated-reuse-ok\n");
+    return 0;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -341,6 +420,21 @@ main(int argc, char **argv)
     }
     if (strcmp(mode, "query-invalid") == 0) {
         return runQueryInvalid();
+    }
+    if (strcmp(mode, "reserve-abort") == 0) {
+        return runReserveAbortSameTick();
+    }
+    if (strcmp(mode, "done-ok") == 0) {
+        return runDoneOkObserveRecycle();
+    }
+    if (strcmp(mode, "exec-done-busy") == 0) {
+        return runExecDoneBusy();
+    }
+    if (strcmp(mode, "done-err") == 0) {
+        return runDoneErrStable();
+    }
+    if (strcmp(mode, "release-gated") == 0) {
+        return runReleaseGatedReuse();
     }
 
     emitMsg("unknown-mode\n");

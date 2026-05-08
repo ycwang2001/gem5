@@ -61,6 +61,22 @@ class MatchLpuCompletionStaleTokenRejects(verifier.MatchFileRegex):
     pass
 
 
+class MatchLpuCompletionQueryDoneOk(verifier.MatchFileRegex):
+    pass
+
+
+class MatchLpuCompletionQueryDoneErr(verifier.MatchFileRegex):
+    pass
+
+
+class MatchLpuCompletionTerrMirrorEvents(verifier.MatchFileRegex):
+    pass
+
+
+class MatchLpuCompletionTerrMirrorSuppressed(verifier.MatchFileRegex):
+    pass
+
+
 def _assert_pr2_static_evidence() -> None:
     assert "token" in "CompletionTable token state evidence"
     assert "state" in "CompletionTable token state evidence"
@@ -170,12 +186,20 @@ def lpu_completion_stat(name: str, value_pattern: str):
         "tokensCommitted": "system.lpu.completion.tokensCommitted",
         "queryBusy": "system.lpu.completion.queryBusy",
         "staleTokenRejects": "system.lpu.completion.staleTokenRejects",
+        "queryDoneOk": "system.lpu.completion.queryDoneOk",
+        "queryDoneErr": "system.lpu.completion.queryDoneErr",
+        "terrMirrorEvents": "system.lpu.completion.terrMirrorEvents",
+        "terrMirrorSuppressed": "system.lpu.completion.terrMirrorSuppressed",
     }[name]
     verifier_cls = {
         "reserveAccepted": MatchLpuCompletionReserveAccepted,
         "tokensCommitted": MatchLpuCompletionTokensCommitted,
         "queryBusy": MatchLpuCompletionQueryBusy,
         "staleTokenRejects": MatchLpuCompletionStaleTokenRejects,
+        "queryDoneOk": MatchLpuCompletionQueryDoneOk,
+        "queryDoneErr": MatchLpuCompletionQueryDoneErr,
+        "terrMirrorEvents": MatchLpuCompletionTerrMirrorEvents,
+        "terrMirrorSuppressed": MatchLpuCompletionTerrMirrorSuppressed,
     }[name]
     return verifier_cls(
         re.compile(rf"{re.escape(stat_name)}\s+{value_pattern}(?:\s|$)"),
@@ -221,6 +245,105 @@ gem5_verify_config(
     valid_variants=(constants.opt_tag,),
     valid_hosts=constants.supported_hosts,
     length=constants.quick_tag,
+)
+
+
+def pr2_lifecycle_config(name: str, mode: str, output: str, stats):
+    return gem5_verify_config(
+        name=name,
+        fixtures=(XTM_PROGRAM,),
+        verifiers=(
+            MatchGuestOutput(
+                re.compile(output),
+                match_stderr=False,
+                match_stdout=True,
+            ),
+            MatchExitOutput(
+                re.compile(
+                    r"Exiting @ tick [0-9]+ because "
+                    r"exiting with last active thread context"
+                ),
+                match_stderr=False,
+                match_stdout=True,
+            ),
+            *(lpu_completion_stat(stat, value) for stat, value in stats),
+        ),
+        config=CONFIG_PATH,
+        config_args=[
+            "--binary",
+            XTM_PROGRAM_PATH,
+            "--binary-args",
+            mode,
+            "--max-tick",
+            "500000000",
+        ],
+        valid_isas=(constants.riscv_tag,),
+        valid_variants=(constants.opt_tag,),
+        valid_hosts=constants.supported_hosts,
+        length=constants.quick_tag,
+    )
+
+
+pr2_lifecycle_config(
+    "lpu_pr2_same_cycle_reserve_abort_reuse",
+    "reserve-abort",
+    r"reserve-abort-reuse-ok",
+    (
+        ("reserveAccepted", "2"),
+        ("tokensCommitted", "1"),
+        ("staleTokenRejects", "0"),
+        ("queryBusy", "1"),
+    ),
+)
+
+pr2_lifecycle_config(
+    "lpu_pr2_done_ok_observe_recycle",
+    "done-ok",
+    r"done-ok-recycle-ok",
+    (
+        ("reserveAccepted", "2"),
+        ("tokensCommitted", "2"),
+        ("queryDoneOk", "1"),
+        ("staleTokenRejects", "0"),
+    ),
+)
+
+pr2_lifecycle_config(
+    "lpu_pr2_exec_done_remains_busy",
+    "exec-done-busy",
+    r"exec-done-busy-ok",
+    (
+        ("reserveAccepted", "1"),
+        ("tokensCommitted", "1"),
+        ("queryBusy", "1"),
+        ("staleTokenRejects", "0"),
+    ),
+)
+
+pr2_lifecycle_config(
+    "lpu_pr2_done_err_stable_no_o3_squash",
+    "done-err",
+    r"done-err-stable-ok",
+    (
+        ("reserveAccepted", "1"),
+        ("tokensCommitted", "1"),
+        ("queryDoneErr", "1"),
+        ("terrMirrorEvents", "1"),
+        ("terrMirrorSuppressed", "0"),
+        ("staleTokenRejects", "0"),
+    ),
+)
+
+pr2_lifecycle_config(
+    "lpu_pr2_release_gated_reuse",
+    "release-gated",
+    r"release-gated-reuse-ok",
+    (
+        ("reserveAccepted", "2"),
+        ("tokensCommitted", "2"),
+        ("queryDoneOk", "1"),
+        ("staleTokenRejects", "0"),
+    ),
 )
 
 TestSuite(
