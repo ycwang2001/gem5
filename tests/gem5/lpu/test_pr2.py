@@ -69,6 +69,10 @@ class MatchLpuCompletionQueryDoneErr(verifier.MatchFileRegex):
     pass
 
 
+class MatchLpuCompletionWaitBusy(verifier.MatchFileRegex):
+    pass
+
+
 class MatchLpuCompletionTerrMirrorEvents(verifier.MatchFileRegex):
     pass
 
@@ -201,6 +205,7 @@ def lpu_completion_stat(name: str, value_pattern: str):
         "staleTokenRejects": "system.lpu.completion.staleTokenRejects",
         "queryDoneOk": "system.lpu.completion.queryDoneOk",
         "queryDoneErr": "system.lpu.completion.queryDoneErr",
+        "waitBusy": "system.lpu.completion.waitBusy",
         "terrMirrorEvents": "system.lpu.completion.terrMirrorEvents",
         "terrMirrorSuppressed": "system.lpu.completion.terrMirrorSuppressed",
     }[name]
@@ -211,6 +216,7 @@ def lpu_completion_stat(name: str, value_pattern: str):
         "staleTokenRejects": MatchLpuCompletionStaleTokenRejects,
         "queryDoneOk": MatchLpuCompletionQueryDoneOk,
         "queryDoneErr": MatchLpuCompletionQueryDoneErr,
+        "waitBusy": MatchLpuCompletionWaitBusy,
         "terrMirrorEvents": MatchLpuCompletionTerrMirrorEvents,
         "terrMirrorSuppressed": MatchLpuCompletionTerrMirrorSuppressed,
     }[name]
@@ -356,6 +362,79 @@ pr2_lifecycle_config(
         ("tokensCommitted", "2"),
         ("queryDoneOk", "1"),
         ("staleTokenRejects", "0"),
+    ),
+)
+
+pr2_lifecycle_config(
+    "lpu_pr2_direct_vis_done_ok_rejected",
+    "direct-vis-done-ok",
+    r"direct-vis-done-ok-reject-ok",
+    (
+        ("reserveAccepted", "1"),
+        ("tokensCommitted", "1"),
+        ("queryBusy", "1"),
+        ("queryDoneOk", "0"),
+        ("staleTokenRejects", "0"),
+    ),
+)
+
+pr2_lifecycle_config(
+    "lpu_pr2_repeated_terminal_query_collapse",
+    "repeated-terminal-query",
+    r"repeated-terminal-query-ok",
+    (
+        ("reserveAccepted", "1"),
+        ("tokensCommitted", "1"),
+        ("queryDoneOk", "2"),
+        ("staleTokenRejects", "0"),
+    ),
+)
+
+pr2_lifecycle_config(
+    "lpu_pr2_terr_sticky_suppressed",
+    "terr-sticky-suppressed",
+    r"terr-sticky-suppressed-ok",
+    (
+        ("reserveAccepted", "2"),
+        ("tokensCommitted", "2"),
+        ("terrMirrorEvents", "1"),
+        ("terrMirrorSuppressed", "1"),
+        ("staleTokenRejects", "0"),
+    ),
+)
+
+pr2_lifecycle_config(
+    "lpu_pr2_twait_terminal_observe_recycle",
+    "twait-done-ok",
+    r"twait-done-ok",
+    (
+        ("reserveAccepted", "1"),
+        ("tokensCommitted", "1"),
+        ("queryDoneOk", "1"),
+        ("staleTokenRejects", "0"),
+    ),
+)
+
+pr2_lifecycle_config(
+    "lpu_pr2_stale_after_reuse_rejected",
+    "stale-after-reuse",
+    r"stale-after-reuse-ok",
+    (
+        ("reserveAccepted", "1"),
+        ("tokensCommitted", "1"),
+        ("queryDoneOk", "1"),
+        ("staleTokenRejects", "1"),
+    ),
+)
+
+pr2_lifecycle_config(
+    "lpu_pr2_twait_busy_retry",
+    "retry",
+    r"before-twait",
+    (
+        ("reserveAccepted", "1"),
+        ("tokensCommitted", "1"),
+        ("waitBusy", "[1-9][0-9]*"),
     ),
 )
 

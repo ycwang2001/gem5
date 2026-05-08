@@ -201,6 +201,7 @@ LpuO3Bridge::acceptTcpReservation(
     if (commit_out != nullptr) {
         *commit_out = commit_resp;
     }
+    owner.processTick();
     return completed(commit_resp.publishedToken.bits, true);
 }
 
@@ -225,7 +226,7 @@ LpuO3Bridge::runPr2Harness(
         abort_req.reason = TfeReservationAbortReason::Reject;
         abort_req.debugId = reserve_resp.debugId;
         auto abort_resp = owner.completionTable->abortAccept(abort_req);
-        scheduleOwnerTick();
+        owner.processTick();
         if (abort_resp.status != LpuStatus::Accept) {
             return syncFault(cmd, "PR2 reserve-abort harness abort failed");
         }
@@ -262,6 +263,7 @@ LpuO3Bridge::runPr2Harness(
             scheduleOwnerTick();
             return syncFault(cmd, "PR2 done-ok harness update failed");
         }
+        owner.processTick();
         break;
       case Pr2HarnessMode::ExecDoneOnly:
         if (update(CompletionUpdateKind::ExecDone).status !=
@@ -269,6 +271,7 @@ LpuO3Bridge::runPr2Harness(
             scheduleOwnerTick();
             return syncFault(cmd, "PR2 exec-done harness update failed");
         }
+        owner.processTick();
         break;
       case Pr2HarnessMode::DoneErr:
         if (update(CompletionUpdateKind::RuntimeErrorPendingVis,
@@ -280,6 +283,7 @@ LpuO3Bridge::runPr2Harness(
             scheduleOwnerTick();
             return syncFault(cmd, "PR2 done-err harness update failed");
         }
+        owner.processTick();
         break;
       case Pr2HarnessMode::ReleaseGated:
         if (update(CompletionUpdateKind::ExecDone).status !=
@@ -293,13 +297,152 @@ LpuO3Bridge::runPr2Harness(
             scheduleOwnerTick();
             return syncFault(cmd, "PR2 release-gated harness update failed");
         }
+        owner.processTick();
         break;
+      case Pr2HarnessMode::DirectVisDoneOk:
+        if (update(CompletionUpdateKind::VisDoneOk).status !=
+            LpuStatus::Reject) {
+            scheduleOwnerTick();
+            return syncFault(cmd, "PR2 direct vis-done-ok harness failed");
+        }
+        owner.processTick();
+        break;
+      case Pr2HarnessMode::DoubleObserver:
+        if (update(CompletionUpdateKind::ExecDone).status !=
+            LpuStatus::Accept ||
+            update(CompletionUpdateKind::VisDoneOk).status !=
+            LpuStatus::Accept) {
+            scheduleOwnerTick();
+            return syncFault(cmd, "PR2 double-observer update failed");
+        }
+        owner.processTick();
+        {
+            CompletionQueryReq first_req;
+            first_req.header = bridgeHeader(cmd, "CompletionTable");
+            first_req.token = token;
+            first_req.observeTerminal = true;
+            auto first = owner.completionTable->query(first_req);
+
+            CompletionQueryReq second_req = first_req;
+            auto second = owner.completionTable->query(second_req);
+            auto recycle = owner.completionTable->tryRecycleObserved(token);
+            if (first.status != LpuStatus::DoneOk ||
+                second.status != LpuStatus::DoneOk ||
+                first.isaStateBits != second.isaStateBits ||
+                first.isaStateBits != 1 ||
+                !first.observedThisCycle ||
+                second.observedThisCycle ||
+                recycle.status != LpuStatus::Accept) {
+                scheduleOwnerTick();
+                return syncFault(
+                    cmd, "PR2 double-observer collapse failed");
+            }
+            owner.processTick();
+            ++owner.stats.o3.xtmAccepted;
+            auto response = completed(1, true);
+            recordAccepted(cmd, response);
+            return response;
+        }
+      case Pr2HarnessMode::TerrStickySuppressed:
+        {
+            CompletionCommitAcceptResp second_commit_resp;
+            auto second_accept_resp = acceptTcpReservation(
+                cmd, CompletionEngine::Tcp, 0, &second_commit_resp);
+            if (second_accept_resp.result != XtmO3Result::Completed) {
+                return second_accept_resp;
+            }
+            const Token second_token = second_commit_resp.publishedToken;
+            if (update(CompletionUpdateKind::RuntimeErrorPendingVis,
+                       LpuErrorCode::AsyncRuntimeFault).status !=
+                LpuStatus::Accept ||
+                update(CompletionUpdateKind::VisDoneErr,
+                       LpuErrorCode::AsyncRuntimeFault).status !=
+                LpuStatus::Accept ||
+                owner.completionTable->tryUpdate(makeUpdateReq(
+                    cmd, second_token,
+                    CompletionUpdateKind::RuntimeErrorPendingVis,
+                    LpuErrorCode::AsyncRuntimeFault, 0)).status !=
+                LpuStatus::Accept ||
+                owner.completionTable->tryUpdate(makeUpdateReq(
+                    cmd, second_token, CompletionUpdateKind::VisDoneErr,
+                    LpuErrorCode::AsyncRuntimeFault, 0)).status !=
+                LpuStatus::Accept) {
+                scheduleOwnerTick();
+                return syncFault(cmd, "PR2 terr sticky harness failed");
+            }
+            owner.processTick();
+            ++owner.stats.o3.xtmAccepted;
+            auto response = completed(token.bits, true);
+            recordAccepted(cmd, response);
+            return response;
+        }
+      case Pr2HarnessMode::TwaitDoneOk:
+        if (update(CompletionUpdateKind::ExecDone).status !=
+            LpuStatus::Accept ||
+            update(CompletionUpdateKind::VisDoneOk).status !=
+            LpuStatus::Accept) {
+            scheduleOwnerTick();
+            return syncFault(cmd, "PR2 twait done-ok update failed");
+        }
+        owner.processTick();
+        {
+            CompletionWaitReq wait_req;
+            wait_req.header = bridgeHeader(cmd, "CompletionTable");
+            wait_req.token = token;
+            auto wait = owner.completionTable->wait(wait_req);
+            auto recycle = owner.completionTable->tryRecycleObserved(token);
+            if (wait.status != LpuStatus::DoneOk ||
+                wait.isaStateBits != 1 ||
+                !wait.observedThisCycle ||
+                recycle.status != LpuStatus::Accept) {
+                scheduleOwnerTick();
+                return syncFault(cmd, "PR2 twait done-ok harness failed");
+            }
+            owner.processTick();
+            ++owner.stats.o3.xtmAccepted;
+            auto response = completed(1, true);
+            recordAccepted(cmd, response);
+            return response;
+        }
+      case Pr2HarnessMode::StaleAfterReuse:
+        if (update(CompletionUpdateKind::ExecDone).status !=
+            LpuStatus::Accept ||
+            update(CompletionUpdateKind::VisDoneOk).status !=
+            LpuStatus::Accept) {
+            scheduleOwnerTick();
+            return syncFault(cmd, "PR2 stale-after-reuse update failed");
+        }
+        owner.processTick();
+        {
+            CompletionQueryReq query_req;
+            query_req.header = bridgeHeader(cmd, "CompletionTable");
+            query_req.token = token;
+            query_req.observeTerminal = true;
+            auto query = owner.completionTable->query(query_req);
+            auto recycle = owner.completionTable->tryRecycleObserved(token);
+            if (query.status != LpuStatus::DoneOk ||
+                recycle.status != LpuStatus::Accept) {
+                scheduleOwnerTick();
+                return syncFault(cmd, "PR2 stale-after-reuse recycle failed");
+            }
+            owner.processTick();
+            CompletionQueryReq stale_req = query_req;
+            auto stale = owner.completionTable->query(stale_req);
+            if (stale.status != LpuStatus::Reject) {
+                scheduleOwnerTick();
+                return syncFault(cmd, "PR2 stale-after-reuse reject failed");
+            }
+            owner.processTick();
+            ++owner.stats.o3.xtmAccepted;
+            auto response = completed(1, true);
+            recordAccepted(cmd, response);
+            return response;
+        }
       case Pr2HarnessMode::None:
       case Pr2HarnessMode::ReserveAbort:
         break;
     }
 
-    scheduleOwnerTick();
     ++owner.stats.o3.xtmAccepted;
     auto response = completed(token.bits, true);
     recordAccepted(cmd, response);
@@ -489,7 +632,7 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
             auto wait_resp = owner.completionTable->wait(wait_req);
 
             if (wait_resp.status == LpuStatus::Stall) {
-                scheduleOwnerTick();
+                owner.processTick();
                 ++owner.stats.o3.xtmRetries;
                 ++owner.stats.o3.commitStallAccept;
                 DPRINTF(LpuO3,
@@ -503,14 +646,14 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
             if (wait_resp.status == LpuStatus::DoneOk ||
                 wait_resp.status == LpuStatus::DoneErr) {
                 owner.completionTable->tryRecycleObserved(wait_req.token);
-                scheduleOwnerTick();
+                owner.processTick();
                 ++owner.stats.o3.xtmAccepted;
                 auto response = completed();
                 recordAccepted(cmd, response);
                 return response;
             }
 
-            scheduleOwnerTick();
+            owner.processTick();
             eraseRobKey(cmd.tid, cmd.seqNum);
             return syncFault(cmd, "XTM twait invalid or stale token");
         }
@@ -529,14 +672,14 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
                 if (query_resp.terminalVisible) {
                     owner.completionTable->tryRecycleObserved(query_req.token);
                 }
-                scheduleOwnerTick();
+                owner.processTick();
                 ++owner.stats.o3.xtmAccepted;
                 auto response = completed(query_resp.isaStateBits, true);
                 recordAccepted(cmd, response);
                 return response;
             }
 
-            scheduleOwnerTick();
+            owner.processTick();
             eraseRobKey(cmd.tid, cmd.seqNum);
             return syncFault(cmd, "XTM tquery invalid or stale token");
         }

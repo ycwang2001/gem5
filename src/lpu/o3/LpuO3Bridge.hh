@@ -26,6 +26,11 @@ enum class Pr2HarnessMode : uint64_t
     ExecDoneOnly = 0x5052320000000003ULL,
     DoneErr = 0x5052320000000004ULL,
     ReleaseGated = 0x5052320000000005ULL,
+    DirectVisDoneOk = 0x5052320000000006ULL,
+    DoubleObserver = 0x5052320000000007ULL,
+    TerrStickySuppressed = 0x5052320000000008ULL,
+    TwaitDoneOk = 0x5052320000000009ULL,
+    StaleAfterReuse = 0x505232000000000aULL,
 };
 
 class LpuO3Bridge

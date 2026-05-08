@@ -267,22 +267,57 @@ class CompletionTable : public LpuClockedModule
         uint64_t terrMirrorSuppressed = 0;
     };
 
-    struct CommitBundle
+    struct ReserveIntent
     {
-        bool active = false;
-        bool evaluated = false;
-        bool stagedReserve = false;
-        bool stagedAbort = false;
-        bool stagedCommit = false;
-        bool stagedUpdate = false;
-        bool stagedReleaseAck = false;
-        bool stagedObserve = false;
-        bool stagedRecycle = false;
+        CompletionReserveReq req;
+        CompletionReservation reservation;
+    };
+
+    struct CommitAcceptIntent
+    {
+        CompletionCommitAcceptReq req;
+    };
+
+    struct AbortAcceptIntent
+    {
+        CompletionAbortAcceptReq req;
+    };
+
+    struct UpdateIntent
+    {
+        CompletionUpdateReq req;
+    };
+
+    struct ObserveIntent
+    {
+        Token token;
+    };
+
+    struct RecycleIntent
+    {
+        Token token;
+    };
+
+    struct WorkingState
+    {
         std::vector<CompletionSlot> slots;
         std::deque<uint16_t> freeFifo;
         std::deque<TerrMirrorEvent> terrMirrorQueue;
         bool terrStickyPending = false;
+        std::vector<ThreadID> terrStickyTids;
         bool epochWrapBlocked = false;
+    };
+
+    struct CommitBundle
+    {
+        bool active = false;
+        bool evaluated = false;
+        std::vector<ReserveIntent> reserveIntents;
+        std::vector<AbortAcceptIntent> abortIntents;
+        std::vector<CommitAcceptIntent> commitIntents;
+        std::vector<UpdateIntent> updateIntents;
+        std::vector<ObserveIntent> observeIntents;
+        std::vector<RecycleIntent> recycleIntents;
         CommitStatsDelta stats;
     };
 
@@ -337,14 +372,29 @@ class CompletionTable : public LpuClockedModule
         std::deque<uint16_t> &free_fifo,
         bool &epoch_wrap_blocked,
         uint16_t slot);
-    void markObserved(CompletionSlot &slot, CompletionQueryResp &resp);
+    void markObserved(
+        Token token, const CompletionSlot &slot, CompletionQueryResp &resp);
     void ensureCommitBundle();
-    std::vector<CompletionSlot> &stagedSlots();
-    const std::vector<CompletionSlot> &visibleSlots() const;
-    std::deque<uint16_t> &stagedFreeFifo();
-    std::deque<TerrMirrorEvent> &stagedTerrMirrorQueue();
-    bool &stagedTerrStickyPending();
-    bool &stagedEpochWrapBlocked();
+    WorkingState buildWorkingState() const;
+    void applyReserveIntent(
+        WorkingState &state, const ReserveIntent &intent) const;
+    void applyAbortIntent(
+        WorkingState &state, const AbortAcceptIntent &intent);
+    void applyCommitIntent(
+        WorkingState &state, const CommitAcceptIntent &intent) const;
+    void applyUpdateIntents(WorkingState &state);
+    void applyUpdateIntent(
+        WorkingState &state, const UpdateIntent &intent);
+    void applyObserveIntent(
+        WorkingState &state, const ObserveIntent &intent);
+    void applyRecycleIntent(
+        WorkingState &state, const RecycleIntent &intent);
+    bool terrStickyForTid(
+        const WorkingState &state, ThreadID tid) const;
+    void setTerrStickyForTid(
+        WorkingState &state, ThreadID tid) const;
+    bool hasPendingObserve(Token token) const;
+    bool hasPendingRecycle(Token token) const;
     void applyStatsDelta(const CommitStatsDelta &delta);
     void rebuildFreeFifo();
     bool canApplyUpdate(
@@ -355,6 +405,7 @@ class CompletionTable : public LpuClockedModule
     std::deque<uint16_t> freeFifo;
     std::deque<TerrMirrorEvent> terrMirrorQueue;
     bool terrStickyPending = false;
+    std::vector<ThreadID> terrStickyTids;
     bool epochWrapBlocked = false;
     CommitBundle pendingCommit;
     CompletionStats stats;

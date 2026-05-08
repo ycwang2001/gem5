@@ -12,6 +12,11 @@ static volatile uint64_t youngerSquashGateDenominator = 97;
 #define PR2_HARNESS_EXEC_DONE_ONLY 0x5052320000000003ULL
 #define PR2_HARNESS_DONE_ERR 0x5052320000000004ULL
 #define PR2_HARNESS_RELEASE_GATED 0x5052320000000005ULL
+#define PR2_HARNESS_DIRECT_VIS_DONE_OK 0x5052320000000006ULL
+#define PR2_HARNESS_DOUBLE_OBSERVER 0x5052320000000007ULL
+#define PR2_HARNESS_TERR_STICKY_SUPPRESSED 0x5052320000000008ULL
+#define PR2_HARNESS_TWAIT_DONE_OK 0x5052320000000009ULL
+#define PR2_HARNESS_STALE_AFTER_REUSE 0x505232000000000aULL
 
 static void
 emitMsg(const char *msg)
@@ -390,6 +395,72 @@ runReleaseGatedReuse(void)
     return 0;
 }
 
+static int
+runDirectVisDoneOkRejected(void)
+{
+    uint64_t token = xtmTcp(PR2_HARNESS_DIRECT_VIS_DONE_OK);
+    uint64_t state = xtmTquery(token);
+
+    if (token == 0 || state != 0) {
+        return 24;
+    }
+
+    emitMsg("direct-vis-done-ok-reject-ok\n");
+    return 0;
+}
+
+static int
+runRepeatedTerminalQuery(void)
+{
+    uint64_t state = xtmTcp(PR2_HARNESS_DOUBLE_OBSERVER);
+
+    if (state != 1) {
+        return 25;
+    }
+
+    emitMsg("repeated-terminal-query-ok\n");
+    return 0;
+}
+
+static int
+runTerrStickySuppressed(void)
+{
+    uint64_t token = xtmTcp(PR2_HARNESS_TERR_STICKY_SUPPRESSED);
+
+    if (token == 0) {
+        return 26;
+    }
+
+    emitMsg("terr-sticky-suppressed-ok\n");
+    return 0;
+}
+
+static int
+runTwaitDoneOk(void)
+{
+    uint64_t state = xtmTcp(PR2_HARNESS_TWAIT_DONE_OK);
+
+    if (state != 1) {
+        return 27;
+    }
+
+    emitMsg("twait-done-ok\n");
+    return 0;
+}
+
+static int
+runStaleAfterReuse(void)
+{
+    uint64_t state = xtmTcp(PR2_HARNESS_STALE_AFTER_REUSE);
+
+    if (state != 1) {
+        return 28;
+    }
+
+    emitMsg("stale-after-reuse-ok\n");
+    return 0;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -448,6 +519,21 @@ main(int argc, char **argv)
     }
     if (strcmp(mode, "release-gated") == 0) {
         return runReleaseGatedReuse();
+    }
+    if (strcmp(mode, "direct-vis-done-ok") == 0) {
+        return runDirectVisDoneOkRejected();
+    }
+    if (strcmp(mode, "repeated-terminal-query") == 0) {
+        return runRepeatedTerminalQuery();
+    }
+    if (strcmp(mode, "terr-sticky-suppressed") == 0) {
+        return runTerrStickySuppressed();
+    }
+    if (strcmp(mode, "twait-done-ok") == 0) {
+        return runTwaitDoneOk();
+    }
+    if (strcmp(mode, "stale-after-reuse") == 0) {
+        return runStaleAfterReuse();
     }
 
     emitMsg("unknown-mode\n");

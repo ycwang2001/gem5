@@ -1220,6 +1220,7 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
             "bumpSlotEpoch",
             "terrMirrorQueue",
             "terrMirrorSuppressed",
+            "terrStickyTids",
             "completionSlotState",
             "completionFreeFifo",
             "seenFree",
@@ -1236,7 +1237,7 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
                     f"missing CompletionTable behavior marker {marker}",
                 )
         if not re.search(
-            r"CompletionTable::commitTick.*?slots\s*=\s*pendingCommit\.slots",
+            r"CompletionTable::commitTick.*?buildWorkingState\(\).*?slots\s*=\s*state\.slots",
             text,
             re.DOTALL,
         ):
@@ -1247,7 +1248,7 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
                 "commitTick must publish the staged CompletionTable slot bundle",
             )
         if not re.search(
-            r"CompletionTable::query.*?stagedSlots\(\).*?markObserved",
+            r"CompletionTable::query.*?findLiveSlot.*?markObserved",
             text,
             re.DOTALL,
         ):
@@ -1258,7 +1259,7 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
                 "terminal query must stage observation rather than mutate live state directly",
             )
         if not re.search(
-            r"CompletionTable::abortAccept.*?bumpSlotEpoch\(slot\).*?"
+            r"CompletionTable::applyAbortIntent.*?bumpSlotEpoch\(slot\).*?"
             r"returnSlotToFree",
             text,
             re.DOTALL,
@@ -1270,7 +1271,7 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
                 "abortAccept must bump the slot epoch before free-list reuse",
             )
         if not re.search(
-            r"CompletionTable::tryRecycleObserved.*?bumpSlotEpoch\(\*slot\)"
+            r"CompletionTable::applyRecycleIntent.*?bumpSlotEpoch\(\*slot\)"
             r".*?returnSlotToFree",
             text,
             re.DOTALL,
@@ -1405,6 +1406,8 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
             "lpu_pr2_exec_done_remains_busy",
             "lpu_pr2_done_err_stable_no_o3_squash",
             "lpu_pr2_release_gated_reuse",
+            "lpu_pr2_direct_vis_done_ok_rejected",
+            "lpu_pr2_repeated_terminal_query_collapse",
             "lpu_pr2_completion_table_source_contract",
         ):
             if marker not in text:
@@ -1427,6 +1430,8 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
             "exec-done-busy",
             "done-err",
             "release-gated",
+            "direct-vis-done-ok",
+            "repeated-terminal-query",
         ):
             if marker not in text:
                 add_failure(

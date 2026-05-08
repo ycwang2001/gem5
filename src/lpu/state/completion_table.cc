@@ -308,52 +308,214 @@ CompletionTable::ensureCommitBundle()
     }
     pendingCommit = CommitBundle{};
     pendingCommit.active = true;
-    pendingCommit.slots = slots;
-    pendingCommit.freeFifo = freeFifo;
-    pendingCommit.terrMirrorQueue = terrMirrorQueue;
-    pendingCommit.terrStickyPending = terrStickyPending;
-    pendingCommit.epochWrapBlocked = epochWrapBlocked;
 }
 
-std::vector<CompletionTable::CompletionSlot> &
-CompletionTable::stagedSlots()
+CompletionTable::WorkingState
+CompletionTable::buildWorkingState() const
 {
-    ensureCommitBundle();
-    return pendingCommit.slots;
+    WorkingState state;
+    state.slots = slots;
+    state.freeFifo = freeFifo;
+    state.terrMirrorQueue = terrMirrorQueue;
+    state.terrStickyPending = terrStickyPending;
+    state.terrStickyTids = terrStickyTids;
+    state.epochWrapBlocked = epochWrapBlocked;
+    return state;
 }
 
-const std::vector<CompletionTable::CompletionSlot> &
-CompletionTable::visibleSlots() const
+void
+CompletionTable::applyReserveIntent(
+    WorkingState &state, const ReserveIntent &intent) const
 {
-    return pendingCommit.active ? pendingCommit.slots : slots;
+    const uint16_t slot_index = intent.reservation.slot;
+    auto &slot = state.slots[slot_index];
+
+    slot.state = SlotState::ReservedNonVisible;
+    slot.engine = intent.req.engine;
+    slot.flags = intent.req.tokenFlags;
+    slot.acceptId = intent.req.acceptId;
+    slot.robKey = intent.req.robKey;
+    slot.resourceMask = intent.req.resourceMask;
+    slot.rangeDigest = intent.req.rangeDigest;
+    slot.debugId = intent.req.header.debugId;
+    slot.debugId.tokenBits = intent.reservation.provisionalToken.bits;
+
+    auto free_it = std::find(state.freeFifo.begin(), state.freeFifo.end(),
+                             slot_index);
+    fatal_if(free_it == state.freeFifo.end(),
+             "%s reserve intent references non-free slot %u\n",
+             tableName.c_str(), slot_index);
+    state.freeFifo.erase(free_it);
 }
 
-std::deque<uint16_t> &
-CompletionTable::stagedFreeFifo()
+void
+CompletionTable::applyAbortIntent(
+    WorkingState &state, const AbortAcceptIntent &intent)
 {
-    ensureCommitBundle();
-    return pendingCommit.freeFifo;
+    auto &slot = state.slots[intent.req.reservation.slot];
+    state.epochWrapBlocked |= bumpSlotEpoch(slot);
+    returnSlotToFree(state.slots, state.freeFifo, state.epochWrapBlocked,
+                     intent.req.reservation.slot);
 }
 
-std::deque<CompletionTable::TerrMirrorEvent> &
-CompletionTable::stagedTerrMirrorQueue()
+void
+CompletionTable::applyCommitIntent(
+    WorkingState &state, const CommitAcceptIntent &intent) const
 {
-    ensureCommitBundle();
-    return pendingCommit.terrMirrorQueue;
+    auto &slot = state.slots[intent.req.reservation.slot];
+    slot.state = SlotState::AllocatedBusy;
+    slot.valid = true;
+    slot.allocateTick = curTick();
+    slot.debugId.tokenBits = intent.req.provisionalToken.bits;
 }
 
-bool &
-CompletionTable::stagedTerrStickyPending()
+void
+CompletionTable::applyUpdateIntents(WorkingState &state)
 {
-    ensureCommitBundle();
-    return pendingCommit.terrStickyPending;
+    for (const auto &intent : pendingCommit.updateIntents) {
+        if (intent.req.kind == CompletionUpdateKind::ExecDone ||
+            intent.req.kind == CompletionUpdateKind::RuntimeErrorPendingVis) {
+            applyUpdateIntent(state, intent);
+        }
+    }
+    for (const auto &intent : pendingCommit.updateIntents) {
+        if (intent.req.kind == CompletionUpdateKind::ReleaseAck) {
+            applyUpdateIntent(state, intent);
+        }
+    }
+    for (const auto &intent : pendingCommit.updateIntents) {
+        if (intent.req.kind == CompletionUpdateKind::VisDoneOk ||
+            intent.req.kind == CompletionUpdateKind::VisDoneErr) {
+            applyUpdateIntent(state, intent);
+        }
+    }
 }
 
-bool &
-CompletionTable::stagedEpochWrapBlocked()
+void
+CompletionTable::applyUpdateIntent(
+    WorkingState &state, const UpdateIntent &intent)
 {
-    ensureCommitBundle();
-    return pendingCommit.epochWrapBlocked;
+    auto *slot = findSlot(state.slots, intent.req.token);
+    fatal_if(slot == nullptr,
+             "%s update intent lost token %#llx before commit\n",
+             tableName.c_str(),
+             static_cast<unsigned long long>(intent.req.token.bits));
+
+    switch (intent.req.kind) {
+      case CompletionUpdateKind::ExecDone:
+        slot->state = SlotState::ExecDone;
+        slot->execDoneTick = curTick();
+        break;
+      case CompletionUpdateKind::VisDoneOk:
+        slot->state = SlotState::VisDoneDoneOk;
+        slot->visDoneTick = curTick();
+        break;
+      case CompletionUpdateKind::RuntimeErrorPendingVis:
+        slot->errcode = intent.req.errcode == LpuErrorCode::None ?
+            LpuErrorCode::AsyncRuntimeFault : intent.req.errcode;
+        if (slot->state == SlotState::AllocatedBusy) {
+            slot->state = SlotState::ExecDone;
+            slot->execDoneTick = curTick();
+        }
+        break;
+      case CompletionUpdateKind::VisDoneErr:
+        slot->state = SlotState::VisDoneDoneErr;
+        slot->errcode = intent.req.errcode == LpuErrorCode::None ?
+            (slot->errcode == LpuErrorCode::None ?
+             LpuErrorCode::AsyncRuntimeFault : slot->errcode) :
+            intent.req.errcode;
+        slot->visDoneTick = curTick();
+        if (terrStickyForTid(state, intent.req.header.tid)) {
+            ++pendingCommit.stats.terrMirrorSuppressed;
+        } else {
+            setTerrStickyForTid(state, intent.req.header.tid);
+            state.terrMirrorQueue.push_back(TerrMirrorEvent{
+                intent.req.header.tid, intent.req.token, slot->errcode,
+                slot->debugId, curTick()});
+            ++pendingCommit.stats.terrMirrorEvents;
+        }
+        break;
+      case CompletionUpdateKind::ReleaseAck:
+        slot->resourceMask &= ~intent.req.releaseMask;
+        break;
+    }
+}
+
+void
+CompletionTable::applyObserveIntent(
+    WorkingState &state, const ObserveIntent &intent)
+{
+    auto *slot = findSlot(state.slots, intent.token);
+    fatal_if(slot == nullptr,
+             "%s observe intent lost token %#llx before commit\n",
+             tableName.c_str(),
+             static_cast<unsigned long long>(intent.token.bits));
+    if (!slot->observed) {
+        slot->observed = true;
+        slot->observedTick = curTick();
+        slot->state = SlotState::Observed;
+    }
+}
+
+void
+CompletionTable::applyRecycleIntent(
+    WorkingState &state, const RecycleIntent &intent)
+{
+    auto *slot = findSlot(state.slots, intent.token);
+    fatal_if(slot == nullptr,
+             "%s recycle intent lost token %#llx before commit\n",
+             tableName.c_str(),
+             static_cast<unsigned long long>(intent.token.bits));
+    const TokenBits parts = decodeToken(intent.token);
+    slot->state = SlotState::Reusable;
+    state.epochWrapBlocked |= bumpSlotEpoch(*slot);
+    returnSlotToFree(state.slots, state.freeFifo, state.epochWrapBlocked,
+                     parts.slot);
+}
+
+bool
+CompletionTable::terrStickyForTid(
+    const WorkingState &state, ThreadID tid) const
+{
+    if (tid == InvalidThreadID) {
+        return state.terrStickyPending;
+    }
+    return std::find(
+        state.terrStickyTids.begin(), state.terrStickyTids.end(), tid) !=
+        state.terrStickyTids.end();
+}
+
+void
+CompletionTable::setTerrStickyForTid(
+    WorkingState &state, ThreadID tid) const
+{
+    if (tid == InvalidThreadID) {
+        state.terrStickyPending = true;
+        return;
+    }
+    if (!terrStickyForTid(state, tid)) {
+        state.terrStickyTids.push_back(tid);
+    }
+}
+
+bool
+CompletionTable::hasPendingObserve(Token token) const
+{
+    return std::any_of(
+        pendingCommit.observeIntents.begin(), pendingCommit.observeIntents.end(),
+        [token](const ObserveIntent &intent) {
+            return intent.token.bits == token.bits;
+        });
+}
+
+bool
+CompletionTable::hasPendingRecycle(Token token) const
+{
+    return std::any_of(
+        pendingCommit.recycleIntents.begin(), pendingCommit.recycleIntents.end(),
+        [token](const RecycleIntent &intent) {
+            return intent.token.bits == token.bits;
+        });
 }
 
 bool
@@ -385,13 +547,15 @@ CompletionTable::reserveAccept(const CompletionReserveReq &req)
         return rejectReserve(req, LpuErrorCode::InternalInvariant);
     }
 
-    auto &slot_state = stagedSlots();
-    auto &free_fifo = stagedFreeFifo();
-    pendingCommit.stagedReserve = true;
+    ensureCommitBundle();
+    auto state = buildWorkingState();
+    for (const auto &intent : pendingCommit.reserveIntents) {
+        applyReserveIntent(state, intent);
+    }
 
-    for (uint16_t slot_index = 1; slot_index < slot_state.size();
+    for (uint16_t slot_index = 1; slot_index < state.slots.size();
          ++slot_index) {
-        const auto &slot = slot_state[slot_index];
+        const auto &slot = state.slots[slot_index];
         if (slot.state == SlotState::ReservedNonVisible &&
             slot.acceptId == req.acceptId && slot.robKey == req.robKey) {
             if (!reserveRequestMatchesSlot(slot, req)) {
@@ -405,13 +569,13 @@ CompletionTable::reserveAccept(const CompletionReserveReq &req)
             resp.header.seqNum = req.header.seqNum;
             resp.header.debugId = slot.debugId;
             resp.status = LpuStatus::Accept;
-            resp.reservation = makeReservation(slot_state, slot_index);
+            resp.reservation = makeReservation(state.slots, slot_index);
             resp.debugId = slot.debugId;
             return resp;
         }
     }
 
-    if (free_fifo.empty()) {
+    if (state.freeFifo.empty()) {
         CompletionReserveResp resp;
         resp.header.sourceModule = "CompletionTable";
         resp.header.destModule = req.header.sourceModule;
@@ -424,17 +588,22 @@ CompletionTable::reserveAccept(const CompletionReserveReq &req)
         return resp;
     }
 
-    const uint16_t slot_index = free_fifo.front();
-    free_fifo.pop_front();
-    auto &slot = slot_state[slot_index];
-    slot.state = SlotState::ReservedNonVisible;
-    slot.engine = req.engine;
-    slot.flags = req.tokenFlags;
-    slot.acceptId = req.acceptId;
-    slot.robKey = req.robKey;
-    slot.resourceMask = req.resourceMask;
-    slot.rangeDigest = req.rangeDigest;
-    slot.debugId = req.header.debugId;
+    const uint16_t slot_index = state.freeFifo.front();
+    ReserveIntent intent;
+    intent.req = req;
+    intent.reservation.slot = slot_index;
+    intent.reservation.epoch = state.slots[slot_index].epoch;
+    intent.reservation.acceptId = req.acceptId;
+    intent.reservation.engine = req.engine;
+    intent.reservation.resourceMask = req.resourceMask;
+    intent.reservation.rangeDigest = req.rangeDigest;
+    intent.reservation.provisionalToken = makeToken(
+        req.engine, slot_index, state.slots[slot_index].epoch, req.tokenFlags);
+    intent.reservation.state = TfeReservationState::Reserved;
+    intent.reservation.debugId = req.header.debugId;
+    intent.reservation.debugId.tokenBits =
+        intent.reservation.provisionalToken.bits;
+    pendingCommit.reserveIntents.push_back(intent);
 
     CompletionReserveResp resp;
     resp.header.sourceModule = "CompletionTable";
@@ -442,11 +611,10 @@ CompletionTable::reserveAccept(const CompletionReserveReq &req)
     resp.header.status = LpuStatus::Accept;
     resp.header.tid = req.header.tid;
     resp.header.seqNum = req.header.seqNum;
-    resp.reservation = makeReservation(slot_state, slot_index);
-    slot.debugId = resp.reservation.debugId;
-    resp.header.debugId = slot.debugId;
+    resp.reservation = intent.reservation;
+    resp.header.debugId = intent.reservation.debugId;
     resp.status = LpuStatus::Accept;
-    resp.debugId = slot.debugId;
+    resp.debugId = intent.reservation.debugId;
     ++pendingCommit.stats.reserveAccepted;
     return resp;
 }
@@ -454,16 +622,25 @@ CompletionTable::reserveAccept(const CompletionReserveReq &req)
 CompletionCommitAcceptResp
 CompletionTable::commitAccept(const CompletionCommitAcceptReq &req)
 {
-    auto &slot_state = stagedSlots();
-    pendingCommit.stagedCommit = true;
+    ensureCommitBundle();
+    auto state = buildWorkingState();
+    for (const auto &intent : pendingCommit.reserveIntents) {
+        applyReserveIntent(state, intent);
+    }
+    for (const auto &intent : pendingCommit.abortIntents) {
+        applyAbortIntent(state, intent);
+    }
+    for (const auto &intent : pendingCommit.commitIntents) {
+        applyCommitIntent(state, intent);
+    }
 
     if (!req.downstreamReservationsCommitted ||
         req.reservation.slot == 0 ||
-        req.reservation.slot >= slot_state.size()) {
+        req.reservation.slot >= state.slots.size()) {
         return rejectCommit(req, LpuErrorCode::InternalInvariant);
     }
 
-    auto &slot = slot_state[req.reservation.slot];
+    auto &slot = state.slots[req.reservation.slot];
     if (slot.state != SlotState::ReservedNonVisible ||
         req.acceptId != slot.acceptId ||
         !(req.robKey == slot.robKey) ||
@@ -472,10 +649,9 @@ CompletionTable::commitAccept(const CompletionCommitAcceptReq &req)
         return rejectCommit(req, LpuErrorCode::InternalInvariant);
     }
 
-    slot.state = SlotState::AllocatedBusy;
-    slot.valid = true;
-    slot.allocateTick = curTick();
-    slot.debugId.tokenBits = req.provisionalToken.bits;
+    CommitAcceptIntent intent;
+    intent.req = req;
+    pendingCommit.commitIntents.push_back(intent);
 
     CompletionCommitAcceptResp resp;
     resp.header.sourceModule = "CompletionTable";
@@ -494,17 +670,21 @@ CompletionTable::commitAccept(const CompletionCommitAcceptReq &req)
 CompletionAbortAcceptResp
 CompletionTable::abortAccept(const CompletionAbortAcceptReq &req)
 {
-    auto &slot_state = stagedSlots();
-    auto &free_fifo = stagedFreeFifo();
-    auto &epoch_wrap_blocked = stagedEpochWrapBlocked();
-    pendingCommit.stagedAbort = true;
+    ensureCommitBundle();
+    auto state = buildWorkingState();
+    for (const auto &intent : pendingCommit.reserveIntents) {
+        applyReserveIntent(state, intent);
+    }
+    for (const auto &intent : pendingCommit.abortIntents) {
+        applyAbortIntent(state, intent);
+    }
 
     if (req.reservation.slot == 0 ||
-        req.reservation.slot >= slot_state.size()) {
+        req.reservation.slot >= state.slots.size()) {
         return rejectAbort(req, LpuErrorCode::InternalInvariant);
     }
 
-    auto &slot = slot_state[req.reservation.slot];
+    auto &slot = state.slots[req.reservation.slot];
     if (slot.state != SlotState::ReservedNonVisible ||
         req.acceptId != slot.acceptId ||
         !(req.robKey == slot.robKey) ||
@@ -513,9 +693,9 @@ CompletionTable::abortAccept(const CompletionAbortAcceptReq &req)
         return rejectAbort(req, LpuErrorCode::InternalInvariant);
     }
 
-    epoch_wrap_blocked |= bumpSlotEpoch(slot);
-    returnSlotToFree(
-        slot_state, free_fifo, epoch_wrap_blocked, req.reservation.slot);
+    AbortAcceptIntent intent;
+    intent.req = req;
+    pendingCommit.abortIntents.push_back(intent);
 
     CompletionAbortAcceptResp resp;
     resp.header.sourceModule = "CompletionTable";
@@ -525,7 +705,7 @@ CompletionTable::abortAccept(const CompletionAbortAcceptReq &req)
     resp.header.seqNum = req.header.seqNum;
     resp.header.debugId = req.debugId;
     resp.status = LpuStatus::Accept;
-    resp.returnedSlot = epoch_wrap_blocked ? 0 : req.reservation.slot;
+    resp.returnedSlot = state.epochWrapBlocked ? 0 : req.reservation.slot;
     resp.debugId = req.debugId;
     ++pendingCommit.stats.aborts;
     return resp;
@@ -542,8 +722,7 @@ CompletionTable::canApplyUpdate(
         return slot.state == SlotState::AllocatedBusy ||
             slot.state == SlotState::ExecDone;
       case CompletionUpdateKind::VisDoneOk:
-        return (slot.state == SlotState::AllocatedBusy ||
-                slot.state == SlotState::ExecDone) &&
+        return slot.state == SlotState::ExecDone &&
             slot.errcode == LpuErrorCode::None && slot.resourceMask == 0;
       case CompletionUpdateKind::VisDoneErr:
         return (slot.state == SlotState::AllocatedBusy ||
@@ -559,10 +738,20 @@ CompletionTable::canApplyUpdate(
 CompletionUpdateResp
 CompletionTable::tryUpdate(const CompletionUpdateReq &req)
 {
-    auto &slot_state = stagedSlots();
-    auto *slot = findSlot(slot_state, req.token);
-    if (slot == nullptr || slot->state == SlotState::ReservedNonVisible ||
-        !tokenMatchesHeader(*slot, req.header)) {
+    ensureCommitBundle();
+    const auto *live_slot = findLiveSlot(req.token);
+    if (live_slot == nullptr ||
+        live_slot->state == SlotState::ReservedNonVisible ||
+        !tokenMatchesHeader(*live_slot, req.header)) {
+        ++pendingCommit.stats.staleTokenRejects;
+        return rejectUpdate(req, LpuErrorCode::StaleToken);
+    }
+
+    auto state = buildWorkingState();
+    applyUpdateIntents(state);
+
+    auto *slot = findSlot(state.slots, req.token);
+    if (slot == nullptr || slot->state == SlotState::ReservedNonVisible) {
         ++pendingCommit.stats.staleTokenRejects;
         return rejectUpdate(req, LpuErrorCode::StaleToken);
     }
@@ -570,49 +759,7 @@ CompletionTable::tryUpdate(const CompletionUpdateReq &req)
         return rejectUpdate(req, LpuErrorCode::InternalInvariant);
     }
 
-    switch (req.kind) {
-      case CompletionUpdateKind::ExecDone:
-        pendingCommit.stagedUpdate = true;
-        slot->state = SlotState::ExecDone;
-        slot->execDoneTick = curTick();
-        break;
-      case CompletionUpdateKind::VisDoneOk:
-        pendingCommit.stagedUpdate = true;
-        slot->state = SlotState::VisDoneDoneOk;
-        slot->visDoneTick = curTick();
-        break;
-      case CompletionUpdateKind::RuntimeErrorPendingVis:
-        pendingCommit.stagedUpdate = true;
-        slot->errcode = req.errcode == LpuErrorCode::None ?
-            LpuErrorCode::AsyncRuntimeFault : req.errcode;
-        if (slot->state == SlotState::AllocatedBusy) {
-            slot->state = SlotState::ExecDone;
-            slot->execDoneTick = curTick();
-        }
-        break;
-      case CompletionUpdateKind::VisDoneErr:
-        pendingCommit.stagedUpdate = true;
-        slot->state = SlotState::VisDoneDoneErr;
-        slot->errcode = req.errcode == LpuErrorCode::None ?
-            (slot->errcode == LpuErrorCode::None ?
-             LpuErrorCode::AsyncRuntimeFault : slot->errcode) :
-            req.errcode;
-        slot->visDoneTick = curTick();
-        if (stagedTerrStickyPending()) {
-            ++pendingCommit.stats.terrMirrorSuppressed;
-        } else {
-            stagedTerrStickyPending() = true;
-            stagedTerrMirrorQueue().push_back(TerrMirrorEvent{
-                req.header.tid, req.token, slot->errcode,
-                slot->debugId, curTick()});
-            ++pendingCommit.stats.terrMirrorEvents;
-        }
-        break;
-      case CompletionUpdateKind::ReleaseAck:
-        pendingCommit.stagedReleaseAck = true;
-        slot->resourceMask &= ~req.releaseMask;
-        break;
-    }
+    pendingCommit.updateIntents.push_back(UpdateIntent{req});
 
     CompletionUpdateResp resp;
     resp.header.sourceModule = "CompletionTable";
@@ -627,12 +774,10 @@ CompletionTable::tryUpdate(const CompletionUpdateReq &req)
 }
 
 void
-CompletionTable::markObserved(CompletionSlot &slot, CompletionQueryResp &resp)
+CompletionTable::markObserved(
+    Token token, const CompletionSlot &slot, CompletionQueryResp &resp)
 {
-    if (!slot.observed) {
-        slot.observed = true;
-        slot.observedTick = curTick();
-        slot.state = SlotState::Observed;
+    if (!slot.observed && !hasPendingObserve(token)) {
         resp.observedThisCycle = true;
     }
 }
@@ -640,8 +785,8 @@ CompletionTable::markObserved(CompletionSlot &slot, CompletionQueryResp &resp)
 CompletionQueryResp
 CompletionTable::query(const CompletionQueryReq &req)
 {
-    auto &slot_state = stagedSlots();
-    auto *slot = findSlot(slot_state, req.token);
+    ensureCommitBundle();
+    const auto *slot = findLiveSlot(req.token);
     if (slot == nullptr || slot->state == SlotState::ReservedNonVisible ||
         !tokenMatchesHeader(*slot, req.header)) {
         ++pendingCommit.stats.staleTokenRejects;
@@ -671,8 +816,10 @@ CompletionTable::query(const CompletionQueryReq &req)
         resp.isaStateBits = doneOkIsaState;
         resp.terminalVisible = true;
         if (req.observeTerminal) {
-            markObserved(*slot, resp);
-            pendingCommit.stagedObserve = resp.observedThisCycle;
+            markObserved(req.token, *slot, resp);
+            if (resp.observedThisCycle) {
+                pendingCommit.observeIntents.push_back(ObserveIntent{req.token});
+            }
         }
         ++pendingCommit.stats.queryDoneOk;
         return resp;
@@ -686,8 +833,10 @@ CompletionTable::query(const CompletionQueryReq &req)
         resp.errcode = slot->errcode;
         resp.terminalVisible = true;
         if (req.observeTerminal) {
-            markObserved(*slot, resp);
-            pendingCommit.stagedObserve = resp.observedThisCycle;
+            markObserved(req.token, *slot, resp);
+            if (resp.observedThisCycle) {
+                pendingCommit.observeIntents.push_back(ObserveIntent{req.token});
+            }
         }
         ++pendingCommit.stats.queryDoneErr;
         return resp;
@@ -722,10 +871,13 @@ CompletionRecycleResp
 CompletionTable::tryRecycleObserved(const Token &token)
 {
     CompletionRecycleResp resp;
-    auto &slot_state = stagedSlots();
-    auto &free_fifo = stagedFreeFifo();
-    auto &epoch_wrap_blocked = stagedEpochWrapBlocked();
-    auto *slot = findSlot(slot_state, token);
+    ensureCommitBundle();
+    auto state = buildWorkingState();
+    for (const auto &intent : pendingCommit.observeIntents) {
+        applyObserveIntent(state, intent);
+    }
+
+    auto *slot = findSlot(state.slots, token);
     if (slot == nullptr || slot->state != SlotState::Observed ||
         slot->resourceMask != 0) {
         resp.status = LpuStatus::Reject;
@@ -733,13 +885,11 @@ CompletionTable::tryRecycleObserved(const Token &token)
         return resp;
     }
 
-    const TokenBits parts = decodeToken(token);
-    slot->state = SlotState::Reusable;
-    pendingCommit.stagedRecycle = true;
-    epoch_wrap_blocked |= bumpSlotEpoch(*slot);
-    returnSlotToFree(slot_state, free_fifo, epoch_wrap_blocked, parts.slot);
+    if (!hasPendingRecycle(token)) {
+        pendingCommit.recycleIntents.push_back(RecycleIntent{token});
+    }
     resp.status = LpuStatus::Accept;
-    resp.recycledSlot = epoch_wrap_blocked ? 0 : parts.slot;
+    resp.recycledSlot = state.epochWrapBlocked ? 0 : decodeToken(token).slot;
     return resp;
 }
 
@@ -748,8 +898,7 @@ CompletionTable::peekToken(const Token &token) const
 {
     CompletionTokenSnapshot snapshot;
     const TokenBits parts = decodeToken(token);
-    const auto &slot_state = visibleSlots();
-    const auto *slot = findSlot(slot_state, token);
+    const auto *slot = findSlot(slots, token);
     if (slot == nullptr) {
         return snapshot;
     }
@@ -781,23 +930,40 @@ CompletionTable::commitTick()
     fatal_if(!pendingCommit.evaluated,
              "%s commitTick called before evaluate on pending bundle\n",
              tableName.c_str());
-    for (uint16_t slot_index = 1; slot_index < pendingCommit.slots.size();
+    auto state = buildWorkingState();
+    for (const auto &intent : pendingCommit.reserveIntents) {
+        applyReserveIntent(state, intent);
+    }
+    for (const auto &intent : pendingCommit.abortIntents) {
+        applyAbortIntent(state, intent);
+    }
+    for (const auto &intent : pendingCommit.commitIntents) {
+        applyCommitIntent(state, intent);
+    }
+    applyUpdateIntents(state);
+    for (const auto &intent : pendingCommit.observeIntents) {
+        applyObserveIntent(state, intent);
+    }
+    for (uint16_t slot_index = 1; slot_index < state.slots.size();
          ++slot_index) {
-        auto &slot = pendingCommit.slots[slot_index];
+        const auto &slot = state.slots[slot_index];
         if (slot.state == SlotState::Observed && slot.resourceMask == 0) {
-            slot.state = SlotState::Reusable;
-            pendingCommit.stagedRecycle = true;
-            pendingCommit.epochWrapBlocked |= bumpSlotEpoch(slot);
-            returnSlotToFree(
-                pendingCommit.slots, pendingCommit.freeFifo,
-                pendingCommit.epochWrapBlocked, slot_index);
+            const Token token = makeToken(
+                slot.engine, slot_index, slot.epoch, slot.flags);
+            if (!hasPendingRecycle(token)) {
+                pendingCommit.recycleIntents.push_back(RecycleIntent{token});
+            }
         }
     }
-    slots = pendingCommit.slots;
-    freeFifo = pendingCommit.freeFifo;
-    terrMirrorQueue = pendingCommit.terrMirrorQueue;
-    terrStickyPending = pendingCommit.terrStickyPending;
-    epochWrapBlocked = pendingCommit.epochWrapBlocked;
+    for (const auto &intent : pendingCommit.recycleIntents) {
+        applyRecycleIntent(state, intent);
+    }
+    slots = state.slots;
+    freeFifo = state.freeFifo;
+    terrMirrorQueue = state.terrMirrorQueue;
+    terrStickyPending = state.terrStickyPending;
+    terrStickyTids = state.terrStickyTids;
+    epochWrapBlocked = state.epochWrapBlocked;
     applyStatsDelta(pendingCommit.stats);
     pendingCommit = CommitBundle{};
 }
@@ -895,6 +1061,11 @@ CompletionTable::serialize(CheckpointOut &cp) const
         terrMirrorCycle.push_back(event.cycle);
     }
 
+    std::vector<uint64_t> terrStickyTid;
+    for (auto tid : terrStickyTids) {
+        terrStickyTid.push_back(static_cast<uint64_t>(tid));
+    }
+
     uint64_t terrSticky = terrStickyPending;
     uint64_t terrMirrorCount = terrMirrorQueue.size();
     uint64_t completionEpochWrapBlocked = epochWrapBlocked;
@@ -924,6 +1095,7 @@ CompletionTable::serialize(CheckpointOut &cp) const
     arrayParamOut(cp, "completionSlotObservedTick", slotObservedTick);
     arrayParamOut(cp, "completionFreeFifo", freeSlots);
     paramOut(cp, "completionTerrStickyPending", terrSticky);
+    arrayParamOut(cp, "completionTerrStickyTid", terrStickyTid);
     paramOut(cp, "completionEpochWrapBlocked", completionEpochWrapBlocked);
     paramOut(cp, "completionTerrMirrorCount", terrMirrorCount);
     arrayParamOut(cp, "completionTerrMirrorTid", terrMirrorTid);
@@ -976,6 +1148,7 @@ CompletionTable::unserialize(CheckpointIn &cp)
     std::vector<uint64_t> terrMirrorDebugDescriptorId;
     std::vector<uint64_t> terrMirrorDebugModuleId;
     std::vector<uint64_t> terrMirrorCycle;
+    std::vector<uint64_t> terrStickyTid;
     uint64_t terrSticky = 0;
     uint64_t terrMirrorCount = 0;
     uint64_t completionEpochWrapBlocked = 0;
@@ -1011,6 +1184,7 @@ CompletionTable::unserialize(CheckpointIn &cp)
     arrayParamIn(cp, "completionSlotObservedTick", slotObservedTick);
     arrayParamIn(cp, "completionFreeFifo", freeSlots);
     paramIn(cp, "completionTerrStickyPending", terrSticky);
+    arrayParamIn(cp, "completionTerrStickyTid", terrStickyTid);
     paramIn(cp, "completionEpochWrapBlocked", completionEpochWrapBlocked);
     paramIn(cp, "completionTerrMirrorCount", terrMirrorCount);
     arrayParamIn(cp, "completionTerrMirrorTid", terrMirrorTid);
@@ -1120,6 +1294,19 @@ CompletionTable::unserialize(CheckpointIn &cp)
     }
     terrStickyPending = terrSticky != 0;
     epochWrapBlocked = completionEpochWrapBlocked != 0;
+    terrStickyTids.clear();
+    for (auto tid : terrStickyTid) {
+        auto thread_id = static_cast<ThreadID>(tid);
+        fatal_if(thread_id == InvalidThreadID,
+                 "%s checkpoint terr sticky tid uses invalid thread id\n",
+                 tableName.c_str());
+        fatal_if(std::find(terrStickyTids.begin(), terrStickyTids.end(),
+                           thread_id) != terrStickyTids.end(),
+                 "%s checkpoint terr sticky tid duplicate %llu\n",
+                 tableName.c_str(),
+                 static_cast<unsigned long long>(tid));
+        terrStickyTids.push_back(thread_id);
+    }
     terrMirrorQueue.clear();
     fatal_if(terrMirrorTid.size() != terrMirrorCount ||
              terrMirrorToken.size() != terrMirrorCount ||
