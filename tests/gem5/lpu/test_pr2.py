@@ -123,6 +123,35 @@ def _run_expected_query_invalid_panic(params) -> None:
         )
 
 
+def _assert_pr2_completion_table_source_contract(params) -> None:
+    source_path = joinpath(
+        config.base_dir, "src", "lpu", "state", "completion_table.cc"
+    )
+    source = _read_if_present(source_path)
+    required_markers = {
+        "nonzero token flags reject": "req.tokenFlags != 0",
+        "duplicate reserve validation": "reserveRequestMatchesSlot",
+        "acceptId identity validation": "req.acceptId != slot.acceptId",
+        "robKey identity validation": "!(req.robKey == slot.robKey)",
+        "foreign token owner validation": "tokenMatchesHeader",
+        "illegal terminal transition rejection": "canApplyUpdate",
+        "runtime error pending is nonterminal": (
+            "case CompletionUpdateKind::RuntimeErrorPendingVis:"
+        ),
+        "epoch wrap drain state": "completionEpochWrapBlocked",
+        "live token drain blocks": "slot.state != SlotState::Free",
+    }
+    missing = [
+        label for label, marker in required_markers.items()
+        if marker not in source
+    ]
+    if missing:
+        raise AssertionError(
+            "CompletionTable PR2 source contract markers missing: "
+            + ", ".join(missing)
+        )
+
+
 def lpu_o3_stat(name: str, value_pattern: str):
     verifier_cls = {
         "xtmIssued": MatchLpuXtmIssued,
@@ -211,6 +240,22 @@ TestSuite(
         TestFunction(
             _run_expected_query_invalid_panic,
             name="lpu_pr2_tquery_invalid_stale_token_fault-riscv-x86_64-opt",
+        ),
+    ),
+)
+
+TestSuite(
+    name="lpu_pr2_completion_table_source_contract",
+    tags=(
+        constants.riscv_tag,
+        constants.opt_tag,
+        constants.quick_tag,
+        constants.host_x86_64_tag,
+    ),
+    tests=(
+        TestFunction(
+            _assert_pr2_completion_table_source_contract,
+            name="lpu_pr2_completion_table_source_contract-riscv-x86_64-opt",
         ),
     ),
 )

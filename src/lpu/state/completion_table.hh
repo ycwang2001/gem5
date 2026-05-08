@@ -270,25 +270,38 @@ class CompletionTable : public LpuClockedModule
 
     CompletionReserveResp rejectReserve(
         const CompletionReserveReq &req, LpuErrorCode error) const;
+    CompletionCommitAcceptResp rejectCommit(
+        const CompletionCommitAcceptReq &req, LpuErrorCode error) const;
+    CompletionAbortAcceptResp rejectAbort(
+        const CompletionAbortAcceptReq &req, LpuErrorCode error) const;
+    CompletionUpdateResp rejectUpdate(
+        const CompletionUpdateReq &req, LpuErrorCode error) const;
     CompletionQueryResp rejectToken(
         const LpuReqHeader &header, Token token) const;
     CompletionSlot *findLiveSlot(Token token);
     const CompletionSlot *findLiveSlot(Token token) const;
+    bool tokenMatchesHeader(
+        const CompletionSlot &slot, const LpuReqHeader &header) const;
     CompletionReservation makeReservation(
-        uint16_t slot, const CompletionReserveReq &req) const;
+        uint16_t slot) const;
+    bool reserveRequestMatchesSlot(
+        const CompletionSlot &slot, const CompletionReserveReq &req) const;
     bool reservationMatches(
         const CompletionSlot &slot,
         const CompletionReservation &reservation) const;
-    void bumpSlotEpoch(CompletionSlot &slot);
+    bool bumpSlotEpoch(CompletionSlot &slot);
     void returnSlotToFree(uint16_t slot);
     void markObserved(CompletionSlot &slot, CompletionQueryResp &resp);
     void rebuildFreeFifo();
+    bool canApplyUpdate(
+        const CompletionSlot &slot, const CompletionUpdateReq &req) const;
 
     std::string tableName;
     std::vector<CompletionSlot> slots;
     std::deque<uint16_t> freeFifo;
     std::deque<TerrMirrorEvent> terrMirrorQueue;
     bool terrStickyPending = false;
+    bool epochWrapBlocked = false;
     CompletionStats stats;
 };
 

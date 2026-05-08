@@ -1258,6 +1258,47 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
                 "src/lpu/state/completion_table.cc",
                 "epoch bump must skip epoch zero because token epoch zero is invalid",
             )
+        for marker, detail in (
+            (
+                "req.tokenFlags != 0",
+                "reserveAccept must reject reserved nonzero token flags",
+            ),
+            (
+                "reserveRequestMatchesSlot",
+                "duplicate reserveAccept must validate and return the original reservation",
+            ),
+            (
+                "req.acceptId != slot.acceptId",
+                "commit/abort must validate acceptId against the reserved slot",
+            ),
+            (
+                "!(req.robKey == slot.robKey)",
+                "commit/abort must validate robKey against the reserved slot",
+            ),
+            (
+                "tokenMatchesHeader",
+                "token APIs must reject foreign-thread token use",
+            ),
+            (
+                "canApplyUpdate",
+                "CompletionTable updates must reject illegal terminal transitions",
+            ),
+            (
+                "completionEpochWrapBlocked",
+                "epoch wrap must enter a drain-required serialized state",
+            ),
+            (
+                "slot.state != SlotState::Free",
+                "drain must block on live CompletionTable slots",
+            ),
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr2-evidence",
+                    "src/lpu/state/completion_table.cc",
+                    detail,
+                )
 
     lpu_hh = repo_root / "src" / "lpu" / "LPUTile.hh"
     if lpu_hh.is_file() and "std::unique_ptr<CompletionTable>" not in read_text(lpu_hh):
@@ -1322,6 +1363,7 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
             'lpu_completion_stat("queryBusy", "1")',
             'lpu_completion_stat("staleTokenRejects", "0")',
             "lpu_pr2_tquery_invalid_stale_token_fault",
+            "lpu_pr2_completion_table_source_contract",
         ):
             if marker not in text:
                 add_failure(
