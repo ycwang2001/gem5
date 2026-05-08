@@ -156,7 +156,7 @@ LPUTile::LPUTile(const Params &p)
       completionTable(std::make_unique<CompletionTable>(
           name() + ".completion", p.completion_entries, this)),
       tensorFrontEnd(std::make_unique<TensorFrontEnd>(
-          name() + ".tfe", *completionTable)),
+          name() + ".tfe", *completionTable, p.tcp_queue_entries)),
       o3Bridge(std::make_unique<LpuO3Bridge>(*this)),
       smemBase(p.smem_base),
       smemSize(p.smem_size),

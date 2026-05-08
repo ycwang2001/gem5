@@ -1,6 +1,7 @@
 #ifndef __LPU_FRONTEND_TENSOR_FRONTEND_HH__
 #define __LPU_FRONTEND_TENSOR_FRONTEND_HH__
 
+#include <deque>
 #include <string>
 
 #include "lpu/common/LpuTypes.hh"
@@ -11,11 +12,22 @@ namespace gem5::lpu
 
 struct TensorFrontEndTcpReq
 {
+    struct O3Payload
+    {
+        RegVal descriptorWord = 0;
+        RegVal rs2 = 0;
+        RegVal rs3 = 0;
+        RegVal rawInst = 0;
+        Addr pc = 0;
+        ContextID contextId = InvalidContextID;
+    };
+
     LpuReqHeader header;
     RobKey robKey;
     CompletionEngine engine = CompletionEngine::Tcp;
     uint64_t resourceMask = 0;
     LpuPayload descriptorSnapshotRef;
+    O3Payload o3;
 };
 
 struct TensorFrontEndAcceptResp
@@ -32,9 +44,12 @@ class TensorFrontEnd
 {
   public:
     TensorFrontEnd(
-        const std::string &name, CompletionTable &completion_table);
+        const std::string &name, CompletionTable &completion_table,
+        uint64_t tcp_queue_entries);
 
     TensorFrontEndAcceptResp acceptTcp(const TensorFrontEndTcpReq &req);
+    TensorFrontEndAcceptResp finalizePublishedTcp(
+        const TensorFrontEndTcpReq &req, Token published_token);
 
   private:
     struct TcpQueueReservation
@@ -74,18 +89,24 @@ class TensorFrontEnd
         TfeReservationAbortReason reason) const;
     TcpQueueReservation reserveTcpQueue(
         const TensorFrontEndTcpReq &req,
-        const CompletionReservation &reservation) const;
+        const CompletionReservation &reservation);
     bool commitTcpQueueReservation(TfeAcceptBundle &bundle) const;
     void releaseTcpQueueReservation(
-        TcpQueueReservation &reservation, Token published_token) const;
+        TcpQueueReservation &reservation, Token published_token);
     void abortTcpQueueReservation(
         TcpQueueReservation &reservation,
-        TfeReservationAbortReason reason) const;
+        TfeReservationAbortReason reason);
     TensorFrontEndAcceptResp reject(
         const TensorFrontEndTcpReq &req, LpuErrorCode error) const;
+    TensorFrontEndAcceptResp stall(
+        const TensorFrontEndTcpReq &req, Tick retry_after,
+        LpuBackpressureClass backpressure) const;
+    TfeAcceptBundle *findPendingTcpBundle(const RobKey &rob_key);
 
     std::string frontendName;
     CompletionTable &completionTable;
+    std::deque<uint16_t> freeTcpQueueSlots;
+    std::deque<TfeAcceptBundle> pendingTcpPublishes;
 };
 
 } // namespace gem5::lpu

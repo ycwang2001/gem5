@@ -10,10 +10,14 @@ namespace gem5::lpu
 {
 
 TensorFrontEnd::TensorFrontEnd(
-    const std::string &name, CompletionTable &completion_table)
+    const std::string &name, CompletionTable &completion_table,
+    uint64_t tcp_queue_entries)
     : frontendName(name),
       completionTable(completion_table)
 {
+    for (uint64_t slot = 0; slot < tcp_queue_entries; ++slot) {
+        freeTcpQueueSlots.push_back(static_cast<uint16_t>(slot + 1));
+    }
 }
 
 TfeAcceptId
@@ -33,11 +37,15 @@ TensorFrontEnd::makeReserveReq(
     reserve_req.header = req.header;
     reserve_req.header.sourceModule = "TensorFrontEnd";
     reserve_req.header.destModule = "CompletionTable";
+    reserve_req.header.debugId.descriptorId = req.o3.descriptorWord;
     reserve_req.acceptId = accept_id;
     reserve_req.robKey = req.robKey;
     reserve_req.engine = req.engine;
     reserve_req.resourceMask = req.resourceMask;
     reserve_req.descriptorSnapshotRef = req.descriptorSnapshotRef;
+    if (reserve_req.descriptorSnapshotRef.typedHandle == 0) {
+        reserve_req.descriptorSnapshotRef.typedHandle = req.o3.descriptorWord;
+    }
     return reserve_req;
 }
 
@@ -82,15 +90,17 @@ TensorFrontEnd::makeAbortReq(
 TensorFrontEnd::TcpQueueReservation
 TensorFrontEnd::reserveTcpQueue(
     const TensorFrontEndTcpReq &req,
-    const CompletionReservation &reservation) const
+    const CompletionReservation &reservation)
 {
     TcpQueueReservation queue_reservation;
     queue_reservation.acceptId = reservation.acceptId;
     queue_reservation.robKey = req.robKey;
     queue_reservation.provisionalToken = reservation.provisionalToken;
-    queue_reservation.queueSlot = 1;
-    queue_reservation.creditHeld =
-        reservation.state == TfeReservationState::Reserved;
+    if (!freeTcpQueueSlots.empty()) {
+        queue_reservation.queueSlot = freeTcpQueueSlots.front();
+        freeTcpQueueSlots.pop_front();
+        queue_reservation.creditHeld = true;
+    }
     queue_reservation.state = queue_reservation.creditHeld ?
         TfeReservationState::Reserved : TfeReservationState::None;
     queue_reservation.debugId = reservation.debugId;
@@ -101,6 +111,7 @@ bool
 TensorFrontEnd::commitTcpQueueReservation(TfeAcceptBundle &bundle) const
 {
     if (!bundle.tcpQueue.creditHeld ||
+        bundle.tcpQueue.queueSlot == 0 ||
         bundle.tcpQueue.state != TfeReservationState::Reserved ||
         bundle.tcpQueue.acceptId != bundle.acceptId ||
         !(bundle.tcpQueue.robKey == bundle.robKey) ||
@@ -115,26 +126,37 @@ TensorFrontEnd::commitTcpQueueReservation(TfeAcceptBundle &bundle) const
 
 void
 TensorFrontEnd::releaseTcpQueueReservation(
-    TcpQueueReservation &reservation, Token published_token) const
+    TcpQueueReservation &reservation, Token published_token)
 {
     assert(reservation.creditHeld);
     assert(reservation.state == TfeReservationState::Committed);
     assert(reservation.provisionalToken.bits == published_token.bits);
+    const uint16_t released_slot = reservation.queueSlot;
     reservation.creditHeld = false;
+    reservation.state = TfeReservationState::None;
+    reservation.queueSlot = 0;
+    if (released_slot != 0) {
+        freeTcpQueueSlots.push_back(released_slot);
+    }
 }
 
 void
 TensorFrontEnd::abortTcpQueueReservation(
     TcpQueueReservation &reservation,
-    TfeReservationAbortReason reason) const
+    TfeReservationAbortReason reason)
 {
     if (reservation.state == TfeReservationState::None ||
         reservation.state == TfeReservationState::Aborted) {
         return;
     }
 
+    const uint16_t released_slot = reservation.queueSlot;
     reservation.creditHeld = false;
     reservation.state = TfeReservationState::Aborted;
+    reservation.queueSlot = 0;
+    if (released_slot != 0) {
+        freeTcpQueueSlots.push_back(released_slot);
+    }
     DPRINTF(LpuTFE,
             "%s aborts minimal TCP queue reservation "
             "acceptId=%llu reason=%u\n",
@@ -162,8 +184,53 @@ TensorFrontEnd::reject(
 }
 
 TensorFrontEndAcceptResp
+TensorFrontEnd::stall(
+    const TensorFrontEndTcpReq &req, Tick retry_after,
+    LpuBackpressureClass backpressure) const
+{
+    TensorFrontEndAcceptResp resp;
+    resp.header.sourceModule = "TensorFrontEnd";
+    resp.header.destModule = req.header.sourceModule;
+    resp.header.status = LpuStatus::Stall;
+    resp.header.backpressure = backpressure;
+    resp.header.retryAfter = retry_after;
+    resp.header.tid = req.header.tid;
+    resp.header.seqNum = req.header.seqNum;
+    resp.header.debugId = req.header.debugId;
+    resp.status = LpuStatus::Stall;
+    resp.retryAfter = retry_after;
+    resp.debugId = req.header.debugId;
+    return resp;
+}
+
+TensorFrontEnd::TfeAcceptBundle *
+TensorFrontEnd::findPendingTcpBundle(const RobKey &rob_key)
+{
+    for (auto &bundle : pendingTcpPublishes) {
+        if (bundle.robKey == rob_key) {
+            return &bundle;
+        }
+    }
+    return nullptr;
+}
+
+TensorFrontEndAcceptResp
 TensorFrontEnd::acceptTcp(const TensorFrontEndTcpReq &req)
 {
+    if (auto *pending = findPendingTcpBundle(req.robKey)) {
+        TensorFrontEndAcceptResp resp;
+        resp.header.sourceModule = "TensorFrontEnd";
+        resp.header.destModule = req.header.sourceModule;
+        resp.header.status = LpuStatus::Accept;
+        resp.header.tid = req.header.tid;
+        resp.header.seqNum = req.header.seqNum;
+        resp.header.debugId = pending->completion.debugId;
+        resp.status = LpuStatus::Accept;
+        resp.publishedToken = pending->completion.provisionalToken;
+        resp.debugId = pending->completion.debugId;
+        return resp;
+    }
+
     const TfeAcceptId accept_id = acceptIdFor(req.robKey);
     auto reserve_resp = completionTable.reserveAccept(
         makeReserveReq(req, accept_id));
@@ -193,6 +260,12 @@ TensorFrontEnd::acceptTcp(const TensorFrontEndTcpReq &req)
     bundle.robKey = req.robKey;
     bundle.completion = reserve_resp.reservation;
     bundle.tcpQueue = reserveTcpQueue(req, reserve_resp.reservation);
+    if (!bundle.tcpQueue.creditHeld ||
+        bundle.tcpQueue.state != TfeReservationState::Reserved) {
+        completionTable.abortAccept(
+            makeAbortReq(req, bundle, TfeReservationAbortReason::Stall));
+        return stall(req, curTick() + 1, LpuBackpressureClass::QueueFull);
+    }
 
     if (!commitTcpQueueReservation(bundle)) {
         abortTcpQueueReservation(bundle.tcpQueue, TfeReservationAbortReason::Reject);
@@ -215,7 +288,8 @@ TensorFrontEnd::acceptTcp(const TensorFrontEndTcpReq &req)
             makeAbortReq(req, bundle, TfeReservationAbortReason::Reject));
         return reject(req, commit_resp.error);
     }
-    releaseTcpQueueReservation(bundle.tcpQueue, commit_resp.publishedToken);
+
+    pendingTcpPublishes.push_back(bundle);
 
     TensorFrontEndAcceptResp resp;
     resp.header.sourceModule = "TensorFrontEnd";
@@ -228,6 +302,42 @@ TensorFrontEnd::acceptTcp(const TensorFrontEndTcpReq &req)
     resp.publishedToken = commit_resp.publishedToken;
     resp.debugId = commit_resp.debugId;
     return resp;
+}
+
+TensorFrontEndAcceptResp
+TensorFrontEnd::finalizePublishedTcp(
+    const TensorFrontEndTcpReq &req, Token published_token)
+{
+    for (auto it = pendingTcpPublishes.begin();
+         it != pendingTcpPublishes.end(); ++it) {
+        if (!(it->robKey == req.robKey) ||
+            it->completion.provisionalToken.bits != published_token.bits) {
+            continue;
+        }
+
+        const auto snapshot = completionTable.peekToken(published_token);
+        if (!snapshot.valid) {
+            return stall(
+                req, curTick() + 1, LpuBackpressureClass::RetryAfterTick);
+        }
+
+        releaseTcpQueueReservation(it->tcpQueue, published_token);
+
+        TensorFrontEndAcceptResp resp;
+        resp.header.sourceModule = "TensorFrontEnd";
+        resp.header.destModule = req.header.sourceModule;
+        resp.header.status = LpuStatus::Accept;
+        resp.header.tid = req.header.tid;
+        resp.header.seqNum = req.header.seqNum;
+        resp.header.debugId = snapshot.debugId;
+        resp.status = LpuStatus::Accept;
+        resp.publishedToken = published_token;
+        resp.debugId = snapshot.debugId;
+        pendingTcpPublishes.erase(it);
+        return resp;
+    }
+
+    return reject(req, LpuErrorCode::StaleToken);
 }
 
 } // namespace gem5::lpu

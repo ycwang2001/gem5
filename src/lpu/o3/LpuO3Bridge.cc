@@ -33,6 +33,19 @@ pr2HarnessMode(RegVal descriptor)
     return static_cast<Pr2HarnessMode>(descriptor);
 }
 
+XtmCommitStallReason
+tfeStallReason(const TensorFrontEndAcceptResp &resp)
+{
+    switch (resp.header.backpressure) {
+      case LpuBackpressureClass::QueueFull:
+        return XtmCommitStallReason::TargetQueueFull;
+      case LpuBackpressureClass::DrainBlocked:
+        return XtmCommitStallReason::LpuDrainInProgress;
+      default:
+        return XtmCommitStallReason::CompletionSlotUnavailable;
+    }
+}
+
 RiscvISA::ExtMachInst
 rawXtmInst(RegVal raw)
 {
@@ -734,12 +747,21 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
 
             TensorFrontEndTcpReq tfe_req;
             tfe_req.header = bridgeHeader(cmd, "TensorFrontEnd");
+            tfe_req.header.debugId.descriptorId = cmd.rs1;
             tfe_req.robKey = RobKey{cmd.tid, cmd.seqNum};
             tfe_req.engine = CompletionEngine::Tcp;
             tfe_req.resourceMask = 0;
+            tfe_req.o3.descriptorWord = cmd.rs1;
+            tfe_req.o3.rs2 = cmd.rs2;
+            tfe_req.o3.rs3 = cmd.rs3;
+            tfe_req.o3.rawInst = cmd.rawInst;
+            tfe_req.o3.pc = cmd.pc;
+            tfe_req.o3.contextId = cmd.contextId;
+            tfe_req.descriptorSnapshotRef.typedHandle = cmd.rs1;
             auto tfe_resp = owner.tensorFrontEnd->acceptTcp(tfe_req);
 
             if (tfe_resp.status == LpuStatus::Stall) {
+                const auto stall_reason = tfeStallReason(tfe_resp);
                 scheduleOwnerTick();
                 ++owner.stats.o3.xtmRetries;
                 ++owner.stats.o3.commitStallAccept;
@@ -747,10 +769,8 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
                         "XTM tcp waits for TensorFrontEnd accept bundle "
                         "[tid:%u] [sn:%llu]\n",
                         cmd.tid, cmd.seqNum);
-                recordRetry(
-                    cmd, XtmCommitStallReason::CompletionSlotUnavailable);
-                return retryLater(
-                    XtmCommitStallReason::CompletionSlotUnavailable);
+                recordRetry(cmd, stall_reason);
+                return retryLater(stall_reason);
             }
 
             if (tfe_resp.status != LpuStatus::Accept) {
@@ -760,15 +780,35 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
             }
 
             owner.processTick();
+            auto publish_resp = owner.tensorFrontEnd->finalizePublishedTcp(
+                tfe_req, tfe_resp.publishedToken);
+            if (publish_resp.status == LpuStatus::Stall) {
+                const auto stall_reason = tfeStallReason(publish_resp);
+                scheduleOwnerTick();
+                ++owner.stats.o3.xtmRetries;
+                ++owner.stats.o3.commitStallAccept;
+                DPRINTF(LpuO3,
+                        "XTM tcp waits for TensorFrontEnd publish boundary "
+                        "[tid:%u] [sn:%llu]\n",
+                        cmd.tid, cmd.seqNum);
+                recordRetry(cmd, stall_reason);
+                return retryLater(stall_reason);
+            }
+            if (publish_resp.status != LpuStatus::Accept) {
+                scheduleOwnerTick();
+                eraseRobKey(cmd.tid, cmd.seqNum);
+                return syncFault(cmd, "XTM tcp TensorFrontEnd publish failed");
+            }
+
             scheduleOwnerTick();
             ++owner.stats.o3.xtmAccepted;
             DPRINTF(LpuO3,
                     "XTM tcp accepted with TensorFrontEnd token %#llx "
                     "[tid:%u] [sn:%llu]\n",
                     static_cast<unsigned long long>(
-                        tfe_resp.publishedToken.bits),
+                        publish_resp.publishedToken.bits),
                     cmd.tid, cmd.seqNum);
-            auto response = completed(tfe_resp.publishedToken.bits, true);
+            auto response = completed(publish_resp.publishedToken.bits, true);
             recordAccepted(cmd, response);
             return response;
         }

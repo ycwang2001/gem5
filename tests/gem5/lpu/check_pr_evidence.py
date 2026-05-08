@@ -1381,12 +1381,16 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
         for marker in (
             "class TensorFrontEnd",
             "TensorFrontEndTcpReq",
+            "O3Payload",
             "TensorFrontEndAcceptResp",
             "TfeAcceptBundle",
             "TcpQueueReservation",
             "CompletionReservation",
             "TfeReservationState",
             "acceptTcp",
+            "finalizePublishedTcp",
+            "pendingTcpPublishes",
+            "freeTcpQueueSlots",
         ):
             if marker not in text:
                 add_failure(
@@ -1472,8 +1476,15 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
             "commitTcpQueueReservation",
             "releaseTcpQueueReservation",
             "abortTcpQueueReservation",
+            "LpuBackpressureClass::QueueFull",
             "bundle.downstreamReservationsCommitted()",
             "T5 commits minimal TCP accept bundle",
+            "pendingTcpPublishes.push_back",
+            "completionTable.peekToken",
+            "freeTcpQueueSlots.pop_front",
+            "freeTcpQueueSlots.push_back",
+            "releaseTcpQueueReservation",
+            "pendingTcpPublishes.erase",
         ):
             if marker not in text:
                 add_failure(
@@ -1506,7 +1517,11 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
             "Token{static_cast<uint64_t>(cmd.rs1)}",
             "tqueryStatusWord",
             "tqueryErrcodeShift",
+            "pr2HarnessMode(cmd.rs1)",
+            "tfeStallReason",
             "tensorFrontEnd->acceptTcp",
+            "tensorFrontEnd->finalizePublishedTcp",
+            "owner.processTick()",
             "acceptTcpReservationForPr2Harness",
         ):
             if marker not in text:
