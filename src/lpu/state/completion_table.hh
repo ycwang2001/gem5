@@ -382,9 +382,9 @@ class CompletionTable : public LpuClockedModule
         WorkingState &state, const AbortAcceptIntent &intent);
     void applyCommitIntent(
         WorkingState &state, const CommitAcceptIntent &intent) const;
-    void applyUpdateIntents(WorkingState &state);
+    void applyUpdateIntents(WorkingState &state, bool count_stats);
     void applyUpdateIntent(
-        WorkingState &state, const UpdateIntent &intent);
+        WorkingState &state, const UpdateIntent &intent, bool count_stats);
     void applyObserveIntent(
         WorkingState &state, const ObserveIntent &intent);
     void applyRecycleIntent(

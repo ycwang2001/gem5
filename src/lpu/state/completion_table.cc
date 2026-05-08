@@ -370,30 +370,30 @@ CompletionTable::applyCommitIntent(
 }
 
 void
-CompletionTable::applyUpdateIntents(WorkingState &state)
+CompletionTable::applyUpdateIntents(WorkingState &state, bool count_stats)
 {
     for (const auto &intent : pendingCommit.updateIntents) {
         if (intent.req.kind == CompletionUpdateKind::ExecDone ||
             intent.req.kind == CompletionUpdateKind::RuntimeErrorPendingVis) {
-            applyUpdateIntent(state, intent);
+            applyUpdateIntent(state, intent, count_stats);
         }
     }
     for (const auto &intent : pendingCommit.updateIntents) {
         if (intent.req.kind == CompletionUpdateKind::ReleaseAck) {
-            applyUpdateIntent(state, intent);
+            applyUpdateIntent(state, intent, count_stats);
         }
     }
     for (const auto &intent : pendingCommit.updateIntents) {
         if (intent.req.kind == CompletionUpdateKind::VisDoneOk ||
             intent.req.kind == CompletionUpdateKind::VisDoneErr) {
-            applyUpdateIntent(state, intent);
+            applyUpdateIntent(state, intent, count_stats);
         }
     }
 }
 
 void
 CompletionTable::applyUpdateIntent(
-    WorkingState &state, const UpdateIntent &intent)
+    WorkingState &state, const UpdateIntent &intent, bool count_stats)
 {
     auto *slot = findSlot(state.slots, intent.req.token);
     fatal_if(slot == nullptr,
@@ -426,13 +426,17 @@ CompletionTable::applyUpdateIntent(
             intent.req.errcode;
         slot->visDoneTick = curTick();
         if (terrStickyForTid(state, intent.req.header.tid)) {
-            ++pendingCommit.stats.terrMirrorSuppressed;
+            if (count_stats) {
+                ++pendingCommit.stats.terrMirrorSuppressed;
+            }
         } else {
             setTerrStickyForTid(state, intent.req.header.tid);
             state.terrMirrorQueue.push_back(TerrMirrorEvent{
                 intent.req.header.tid, intent.req.token, slot->errcode,
                 slot->debugId, curTick()});
-            ++pendingCommit.stats.terrMirrorEvents;
+            if (count_stats) {
+                ++pendingCommit.stats.terrMirrorEvents;
+            }
         }
         break;
       case CompletionUpdateKind::ReleaseAck:
@@ -748,7 +752,7 @@ CompletionTable::tryUpdate(const CompletionUpdateReq &req)
     }
 
     auto state = buildWorkingState();
-    applyUpdateIntents(state);
+    applyUpdateIntents(state, false);
 
     auto *slot = findSlot(state.slots, req.token);
     if (slot == nullptr || slot->state == SlotState::ReservedNonVisible) {
@@ -940,7 +944,7 @@ CompletionTable::commitTick()
     for (const auto &intent : pendingCommit.commitIntents) {
         applyCommitIntent(state, intent);
     }
-    applyUpdateIntents(state);
+    applyUpdateIntents(state, true);
     for (const auto &intent : pendingCommit.observeIntents) {
         applyObserveIntent(state, intent);
     }
