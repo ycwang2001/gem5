@@ -312,14 +312,24 @@ runReserveAbortSameTick(void)
 {
     uint64_t provisional = xtmTcp(PR2_HARNESS_RESERVE_ABORT);
     uint64_t token = xtmTcp(0);
-    uint64_t state = xtmTquery(provisional);
+    uint64_t state = xtmTquery(token);
 
-    if (provisional == 0 || token == 0 || state != 0) {
+    if (provisional == 0 || token == 0 || token == provisional ||
+        state != 0) {
         return 18;
     }
 
     emitMsg("reserve-abort-reuse-ok\n");
     return 0;
+}
+
+static int
+runReserveAbortQueryInvalid(void)
+{
+    uint64_t provisional = xtmTcp(PR2_HARNESS_RESERVE_ABORT);
+    (void)xtmTquery(provisional);
+    emitMsg("reserve-abort-query-invalid-unreachable\n");
+    return 23;
 }
 
 static int
@@ -423,6 +433,9 @@ main(int argc, char **argv)
     }
     if (strcmp(mode, "reserve-abort") == 0) {
         return runReserveAbortSameTick();
+    }
+    if (strcmp(mode, "reserve-abort-query-invalid") == 0) {
+        return runReserveAbortQueryInvalid();
     }
     if (strcmp(mode, "done-ok") == 0) {
         return runDoneOkObserveRecycle();

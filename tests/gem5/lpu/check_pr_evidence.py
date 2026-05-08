@@ -1396,6 +1396,7 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
             'lpu_completion_stat("queryBusy", "1")',
             'lpu_completion_stat("staleTokenRejects", "0")',
             "lpu_pr2_tquery_invalid_stale_token_fault",
+            "lpu_pr2_provisional_token_invisible_fault",
             "lpu_pr2_same_cycle_reserve_abort_reuse",
             "lpu_pr2_done_ok_observe_recycle",
             "lpu_pr2_exec_done_remains_busy",
@@ -1418,6 +1419,7 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
         for marker in (
             "query-invalid",
             "reserve-abort",
+            "reserve-abort-query-invalid",
             "done-ok",
             "exec-done-busy",
             "done-err",

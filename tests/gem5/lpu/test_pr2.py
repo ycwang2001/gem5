@@ -105,6 +105,19 @@ def _read_if_present(path: str) -> str:
 
 
 def _run_expected_query_invalid_panic(params) -> None:
+    _run_expected_invalid_panic(params, "query-invalid",
+                                "query-invalid-unreachable")
+
+
+def _run_expected_reserve_abort_query_invalid_panic(params) -> None:
+    _run_expected_invalid_panic(
+        params,
+        "reserve-abort-query-invalid",
+        "reserve-abort-query-invalid-unreachable",
+    )
+
+
+def _run_expected_invalid_panic(params, mode: str, unreachable: str) -> None:
     fixtures = params.fixtures
     tempdir = fixtures[constants.tempdir_fixture_name].path
     gem5 = fixtures[constants.gem5_binary_fixture_name].path
@@ -119,7 +132,7 @@ def _run_expected_query_invalid_panic(params) -> None:
         "--binary",
         XTM_PROGRAM_PATH,
         "--binary-args",
-        "query-invalid",
+        mode,
         "--max-tick",
         "500000000",
     ]
@@ -129,9 +142,9 @@ def _run_expected_query_invalid_panic(params) -> None:
     combined = "\n".join((result.stdout, result.stderr, simout, simerr))
 
     if result.returncode == 0:
-        raise AssertionError("query-invalid scenario unexpectedly exited cleanly")
-    if "query-invalid-unreachable" in combined:
-        raise AssertionError("query-invalid guest continued after stale-token fault")
+        raise AssertionError(f"{mode} scenario unexpectedly exited cleanly")
+    if unreachable in combined:
+        raise AssertionError(f"{mode} guest continued after stale-token fault")
     if not re.search(r"panic: Illegal instruction .*XTM tquery invalid or stale token",
                      combined, re.DOTALL):
         raise AssertionError(
@@ -363,6 +376,27 @@ TestSuite(
         TestFunction(
             _run_expected_query_invalid_panic,
             name="lpu_pr2_tquery_invalid_stale_token_fault-riscv-x86_64-opt",
+        ),
+    ),
+)
+
+TestSuite(
+    name="lpu_pr2_provisional_token_invisible_fault",
+    fixtures=(
+        XTM_PROGRAM,
+        Gem5Fixture(constants.riscv_tag, constants.opt_tag),
+        TempdirFixture(),
+    ),
+    tags=(
+        constants.riscv_tag,
+        constants.opt_tag,
+        constants.quick_tag,
+        constants.host_x86_64_tag,
+    ),
+    tests=(
+        TestFunction(
+            _run_expected_reserve_abort_query_invalid_panic,
+            name="lpu_pr2_provisional_token_invisible_fault-riscv-x86_64-opt",
         ),
     ),
 )
