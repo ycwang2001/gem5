@@ -438,6 +438,39 @@ pr2_lifecycle_config(
     ),
 )
 
+pr2_lifecycle_config(
+    "lpu_pr2_commit_without_downstream_ack_rejected",
+    "missing-downstream-ack",
+    r"missing-downstream-ack-reject-ok",
+    (
+        ("reserveAccepted", "1"),
+        ("tokensCommitted", "0"),
+        ("staleTokenRejects", "0"),
+    ),
+)
+
+pr2_lifecycle_config(
+    "lpu_pr2_commit_then_abort_conflict_rejected",
+    "commit-then-abort",
+    r"commit-then-abort-reject-ok",
+    (
+        ("reserveAccepted", "1"),
+        ("tokensCommitted", "1"),
+        ("staleTokenRejects", "0"),
+    ),
+)
+
+pr2_lifecycle_config(
+    "lpu_pr2_abort_then_commit_conflict_rejected",
+    "abort-then-commit",
+    r"abort-then-commit-reject-ok",
+    (
+        ("reserveAccepted", "1"),
+        ("tokensCommitted", "0"),
+        ("staleTokenRejects", "0"),
+    ),
+)
+
 TestSuite(
     name="lpu_pr2_tquery_invalid_stale_token_fault",
     fixtures=(

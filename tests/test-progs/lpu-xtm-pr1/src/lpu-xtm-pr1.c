@@ -17,6 +17,9 @@ static volatile uint64_t youngerSquashGateDenominator = 97;
 #define PR2_HARNESS_TERR_STICKY_SUPPRESSED 0x5052320000000008ULL
 #define PR2_HARNESS_TWAIT_DONE_OK 0x5052320000000009ULL
 #define PR2_HARNESS_STALE_AFTER_REUSE 0x505232000000000aULL
+#define PR2_HARNESS_MISSING_DOWNSTREAM_ACK 0x505232000000000bULL
+#define PR2_HARNESS_COMMIT_THEN_ABORT 0x505232000000000cULL
+#define PR2_HARNESS_ABORT_THEN_COMMIT 0x505232000000000dULL
 
 static void
 emitMsg(const char *msg)
@@ -461,6 +464,45 @@ runStaleAfterReuse(void)
     return 0;
 }
 
+static int
+runMissingDownstreamAck(void)
+{
+    uint64_t state = xtmTcp(PR2_HARNESS_MISSING_DOWNSTREAM_ACK);
+
+    if (state != 1) {
+        return 29;
+    }
+
+    emitMsg("missing-downstream-ack-reject-ok\n");
+    return 0;
+}
+
+static int
+runCommitThenAbort(void)
+{
+    uint64_t state = xtmTcp(PR2_HARNESS_COMMIT_THEN_ABORT);
+
+    if (state != 1) {
+        return 30;
+    }
+
+    emitMsg("commit-then-abort-reject-ok\n");
+    return 0;
+}
+
+static int
+runAbortThenCommit(void)
+{
+    uint64_t state = xtmTcp(PR2_HARNESS_ABORT_THEN_COMMIT);
+
+    if (state != 1) {
+        return 31;
+    }
+
+    emitMsg("abort-then-commit-reject-ok\n");
+    return 0;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -534,6 +576,15 @@ main(int argc, char **argv)
     }
     if (strcmp(mode, "stale-after-reuse") == 0) {
         return runStaleAfterReuse();
+    }
+    if (strcmp(mode, "missing-downstream-ack") == 0) {
+        return runMissingDownstreamAck();
+    }
+    if (strcmp(mode, "commit-then-abort") == 0) {
+        return runCommitThenAbort();
+    }
+    if (strcmp(mode, "abort-then-commit") == 0) {
+        return runAbortThenCommit();
     }
 
     emitMsg("unknown-mode\n");

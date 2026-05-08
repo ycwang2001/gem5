@@ -31,6 +31,9 @@ enum class Pr2HarnessMode : uint64_t
     TerrStickySuppressed = 0x5052320000000008ULL,
     TwaitDoneOk = 0x5052320000000009ULL,
     StaleAfterReuse = 0x505232000000000aULL,
+    MissingDownstreamAck = 0x505232000000000bULL,
+    CommitThenAbort = 0x505232000000000cULL,
+    AbortThenCommit = 0x505232000000000dULL,
 };
 
 class LpuO3Bridge

@@ -1221,6 +1221,8 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
             "terrMirrorQueue",
             "terrMirrorSuppressed",
             "terrStickyTids",
+            "hasPendingCommitAccept",
+            "hasPendingAbortAccept",
             "completionSlotState",
             "completionFreeFifo",
             "seenFree",
@@ -1408,6 +1410,9 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
             "lpu_pr2_release_gated_reuse",
             "lpu_pr2_direct_vis_done_ok_rejected",
             "lpu_pr2_repeated_terminal_query_collapse",
+            "lpu_pr2_commit_without_downstream_ack_rejected",
+            "lpu_pr2_commit_then_abort_conflict_rejected",
+            "lpu_pr2_abort_then_commit_conflict_rejected",
             "lpu_pr2_completion_table_source_contract",
         ):
             if marker not in text:
@@ -1432,6 +1437,9 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
             "release-gated",
             "direct-vis-done-ok",
             "repeated-terminal-query",
+            "missing-downstream-ack",
+            "commit-then-abort",
+            "abort-then-commit",
         ):
             if marker not in text:
                 add_failure(

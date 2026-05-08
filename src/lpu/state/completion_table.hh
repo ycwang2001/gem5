@@ -393,6 +393,10 @@ class CompletionTable : public LpuClockedModule
         const WorkingState &state, ThreadID tid) const;
     void setTerrStickyForTid(
         WorkingState &state, ThreadID tid) const;
+    bool hasPendingCommitAccept(
+        const CompletionReservation &reservation) const;
+    bool hasPendingAbortAccept(
+        const CompletionReservation &reservation) const;
     bool hasPendingObserve(Token token) const;
     bool hasPendingRecycle(Token token) const;
     void applyStatsDelta(const CommitStatsDelta &delta);

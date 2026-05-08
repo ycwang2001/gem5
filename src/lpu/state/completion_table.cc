@@ -503,6 +503,34 @@ CompletionTable::setTerrStickyForTid(
 }
 
 bool
+CompletionTable::hasPendingCommitAccept(
+    const CompletionReservation &reservation) const
+{
+    return std::any_of(
+        pendingCommit.commitIntents.begin(), pendingCommit.commitIntents.end(),
+        [&reservation](const CommitAcceptIntent &intent) {
+            return intent.req.reservation.slot == reservation.slot &&
+                intent.req.reservation.epoch == reservation.epoch &&
+                intent.req.reservation.provisionalToken.bits ==
+                reservation.provisionalToken.bits;
+        });
+}
+
+bool
+CompletionTable::hasPendingAbortAccept(
+    const CompletionReservation &reservation) const
+{
+    return std::any_of(
+        pendingCommit.abortIntents.begin(), pendingCommit.abortIntents.end(),
+        [&reservation](const AbortAcceptIntent &intent) {
+            return intent.req.reservation.slot == reservation.slot &&
+                intent.req.reservation.epoch == reservation.epoch &&
+                intent.req.reservation.provisionalToken.bits ==
+                reservation.provisionalToken.bits;
+        });
+}
+
+bool
 CompletionTable::hasPendingObserve(Token token) const
 {
     return std::any_of(
@@ -640,7 +668,8 @@ CompletionTable::commitAccept(const CompletionCommitAcceptReq &req)
 
     if (!req.downstreamReservationsCommitted ||
         req.reservation.slot == 0 ||
-        req.reservation.slot >= state.slots.size()) {
+        req.reservation.slot >= state.slots.size() ||
+        hasPendingAbortAccept(req.reservation)) {
         return rejectCommit(req, LpuErrorCode::InternalInvariant);
     }
 
@@ -684,7 +713,8 @@ CompletionTable::abortAccept(const CompletionAbortAcceptReq &req)
     }
 
     if (req.reservation.slot == 0 ||
-        req.reservation.slot >= state.slots.size()) {
+        req.reservation.slot >= state.slots.size() ||
+        hasPendingCommitAccept(req.reservation)) {
         return rejectAbort(req, LpuErrorCode::InternalInvariant);
     }
 

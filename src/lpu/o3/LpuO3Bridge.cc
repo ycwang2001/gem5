@@ -237,6 +237,72 @@ LpuO3Bridge::runPr2Harness(
         return response;
     }
 
+    if (mode == Pr2HarnessMode::MissingDownstreamAck ||
+        mode == Pr2HarnessMode::CommitThenAbort ||
+        mode == Pr2HarnessMode::AbortThenCommit) {
+        auto reserve_req = makeReserveReq(cmd, CompletionEngine::Tcp, 0);
+        auto reserve_resp = owner.completionTable->reserveAccept(reserve_req);
+        if (reserve_resp.status != LpuStatus::Accept) {
+            scheduleOwnerTick();
+            return syncFault(cmd, "PR2 accept-boundary reserve failed");
+        }
+
+        CompletionCommitAcceptReq commit_req;
+        commit_req.header = bridgeHeader(cmd, "CompletionTable");
+        commit_req.acceptId = reserve_req.acceptId;
+        commit_req.robKey = reserve_req.robKey;
+        commit_req.provisionalToken =
+            reserve_resp.reservation.provisionalToken;
+        commit_req.reservation = reserve_resp.reservation;
+        commit_req.downstreamReservationsCommitted =
+            mode != Pr2HarnessMode::MissingDownstreamAck;
+        commit_req.debugId = reserve_resp.debugId;
+
+        CompletionAbortAcceptReq abort_req;
+        abort_req.header = bridgeHeader(cmd, "CompletionTable");
+        abort_req.acceptId = reserve_req.acceptId;
+        abort_req.robKey = reserve_req.robKey;
+        abort_req.provisionalToken =
+            reserve_resp.reservation.provisionalToken;
+        abort_req.reservation = reserve_resp.reservation;
+        abort_req.reason = TfeReservationAbortReason::Reject;
+        abort_req.debugId = reserve_resp.debugId;
+
+        if (mode == Pr2HarnessMode::MissingDownstreamAck) {
+            auto commit_resp = owner.completionTable->commitAccept(commit_req);
+            auto abort_resp = owner.completionTable->abortAccept(abort_req);
+            owner.processTick();
+            if (commit_resp.status != LpuStatus::Reject ||
+                abort_resp.status != LpuStatus::Accept) {
+                return syncFault(
+                    cmd, "PR2 missing downstream ack harness failed");
+            }
+        } else if (mode == Pr2HarnessMode::CommitThenAbort) {
+            auto commit_resp = owner.completionTable->commitAccept(commit_req);
+            auto abort_resp = owner.completionTable->abortAccept(abort_req);
+            owner.processTick();
+            if (commit_resp.status != LpuStatus::Accept ||
+                abort_resp.status != LpuStatus::Reject) {
+                return syncFault(
+                    cmd, "PR2 commit-then-abort harness failed");
+            }
+        } else {
+            auto abort_resp = owner.completionTable->abortAccept(abort_req);
+            auto commit_resp = owner.completionTable->commitAccept(commit_req);
+            owner.processTick();
+            if (abort_resp.status != LpuStatus::Accept ||
+                commit_resp.status != LpuStatus::Reject) {
+                return syncFault(
+                    cmd, "PR2 abort-then-commit harness failed");
+            }
+        }
+
+        ++owner.stats.o3.xtmAccepted;
+        auto response = completed(1, true);
+        recordAccepted(cmd, response);
+        return response;
+    }
+
     const uint64_t resource_mask =
         mode == Pr2HarnessMode::ReleaseGated ? 0x1 : 0;
     CompletionCommitAcceptResp commit_resp;
@@ -440,6 +506,9 @@ LpuO3Bridge::runPr2Harness(
         }
       case Pr2HarnessMode::None:
       case Pr2HarnessMode::ReserveAbort:
+      case Pr2HarnessMode::MissingDownstreamAck:
+      case Pr2HarnessMode::CommitThenAbort:
+      case Pr2HarnessMode::AbortThenCommit:
         break;
     }
 
