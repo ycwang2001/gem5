@@ -125,6 +125,14 @@ def _run_expected_reserve_abort_query_invalid_panic(params) -> None:
     )
 
 
+def _run_expected_observe_release_reuse_stale_panic(params) -> None:
+    _run_expected_invalid_panic(
+        params,
+        "observe-release-reuse-stale-fault",
+        "observe-release-reuse-stale-unreachable",
+    )
+
+
 def _run_expected_invalid_panic(params, mode: str, unreachable: str) -> None:
     fixtures = params.fixtures
     tempdir = fixtures[constants.tempdir_fixture_name].path
@@ -313,6 +321,43 @@ def pr2_lifecycle_config(name: str, mode: str, output: str, stats):
     )
 
 
+def pr2_lifecycle_limit_config(
+    name: str, mode: str, output: str, completion_stats, o3_stats
+):
+    return gem5_verify_config(
+        name=name,
+        fixtures=(XTM_PROGRAM,),
+        verifiers=(
+            MatchGuestOutput(
+                re.compile(output),
+                match_stderr=False,
+                match_stdout=True,
+            ),
+            MatchExitOutput(
+                re.compile(r"Exiting @ tick [0-9]+ because simulate\(\) limit reached"),
+                match_stderr=False,
+                match_stdout=True,
+            ),
+            *(lpu_o3_stat(stat, value) for stat, value in o3_stats),
+            *(lpu_completion_stat(stat, value)
+              for stat, value in completion_stats),
+        ),
+        config=CONFIG_PATH,
+        config_args=[
+            "--binary",
+            XTM_PROGRAM_PATH,
+            "--binary-args",
+            mode,
+            "--max-tick",
+            "500000000",
+        ],
+        valid_isas=(constants.riscv_tag,),
+        valid_variants=(constants.opt_tag,),
+        valid_hosts=constants.supported_hosts,
+        length=constants.quick_tag,
+    )
+
+
 pr2_lifecycle_config(
     "lpu_pr2_same_cycle_reserve_abort_reuse",
     "reserve-abort",
@@ -397,7 +442,7 @@ pr2_lifecycle_config(
         ("reserveAccepted", "2"),
         ("tokensCommitted", "2"),
         ("queryDoneOk", "1"),
-        ("staleTokenRejects", "1"),
+        ("staleTokenRejects", "0"),
     ),
 )
 
@@ -408,10 +453,10 @@ pr2_lifecycle_config(
     (
         ("reserveAccepted", "2"),
         ("tokensCommitted", "2"),
-        ("queryDoneErr", "2"),
+        ("queryDoneErr", "1"),
         ("terrMirrorEvents", "1"),
         ("terrMirrorSuppressed", "0"),
-        ("staleTokenRejects", "1"),
+        ("staleTokenRejects", "0"),
     ),
 )
 
@@ -435,6 +480,18 @@ pr2_lifecycle_config(
     (
         ("reserveAccepted", "1"),
         ("tokensCommitted", "1"),
+        ("queryDoneOk", "1"),
+        ("staleTokenRejects", "1"),
+    ),
+)
+
+pr2_lifecycle_config(
+    "lpu_pr2_foreign_tid_rejected_without_mutation",
+    "foreign-tid-rejected",
+    r"foreign-tid-rejected-ok",
+    (
+        ("reserveAccepted", "2"),
+        ("tokensCommitted", "2"),
         ("queryDoneOk", "1"),
         ("staleTokenRejects", "1"),
     ),
@@ -539,7 +596,7 @@ pr2_lifecycle_config(
     ),
 )
 
-pr2_lifecycle_config(
+pr2_lifecycle_limit_config(
     "lpu_pr2_twait_busy_retry",
     "retry",
     r"before-twait",
@@ -547,6 +604,11 @@ pr2_lifecycle_config(
         ("reserveAccepted", "1"),
         ("tokensCommitted", "1"),
         ("waitBusy", "[1-9][0-9]*"),
+    ),
+    (
+        ("xtmIssued", "[1-9][0-9]*"),
+        ("xtmAccepted", "1"),
+        ("xtmRetries", "[1-9][0-9]*"),
     ),
 )
 
@@ -600,6 +662,30 @@ TestSuite(
         TestFunction(
             _run_expected_query_invalid_panic,
             name="lpu_pr2_tquery_invalid_stale_token_fault-riscv-x86_64-opt",
+        ),
+    ),
+)
+
+TestSuite(
+    name="lpu_pr2_observe_release_reuse_stale_old_token_fault",
+    fixtures=(
+        XTM_PROGRAM,
+        Gem5Fixture(constants.riscv_tag, constants.opt_tag),
+        TempdirFixture(),
+    ),
+    tags=(
+        constants.riscv_tag,
+        constants.opt_tag,
+        constants.quick_tag,
+        constants.host_x86_64_tag,
+    ),
+    tests=(
+        TestFunction(
+            _run_expected_observe_release_reuse_stale_panic,
+            name=(
+                "lpu_pr2_observe_release_reuse_stale_old_token_fault"
+                "-riscv-x86_64-opt"
+            ),
         ),
     ),
 )

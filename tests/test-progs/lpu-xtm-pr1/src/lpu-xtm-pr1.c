@@ -29,6 +29,12 @@ static volatile uint64_t youngerSquashGateDenominator = 97;
 #define PR2_HARNESS_FOREIGN_CONTEXT_REJECTED 0x5052320000000012ULL
 #define PR2_HARNESS_TERR_OWNER_FROM_ACCEPTED_SLOT 0x5052320000000013ULL
 #define PR2_HARNESS_SPLIT_RELEASE_LEDGER 0x5052320000000014ULL
+#define PR2_HARNESS_GUEST_OBSERVE_RELEASE_DONE_OK 0x5052320000000015ULL
+#define PR2_HARNESS_GUEST_OBSERVE_RELEASE_DONE_ERR 0x5052320000000016ULL
+#define PR2_HARNESS_GUEST_RELEASE_REUSE 0x5052320000000017ULL
+#define PR2_HARNESS_FOREIGN_TID_REJECTED_TOKEN 0x5052320000000018ULL
+#define PR2_HARNESS_GUEST_VISIBILITY_BLOCKED_TOKEN 0x5052320000000019ULL
+#define PR2_HARNESS_GUEST_VISIBILITY_RELEASE_DONE_OK 0x505232000000001aULL
 
 #define XTM_TQUERY_STATE_MASK 0x3ULL
 #define XTM_TQUERY_ERRCODE_SHIFT 8
@@ -526,9 +532,11 @@ runStaleAfterReuse(void)
 static int
 runObserveThenReleaseReuse(void)
 {
-    uint64_t state = xtmTcp(PR2_HARNESS_OBSERVE_THEN_RELEASE_REUSE);
+    uint64_t token = xtmTcp(PR2_HARNESS_GUEST_OBSERVE_RELEASE_DONE_OK);
+    uint64_t state = xtmTquery(token);
+    uint64_t next = xtmTcp(PR2_HARNESS_GUEST_RELEASE_REUSE);
 
-    if (state != 1) {
+    if (token == 0 || state != 1 || next == 0 || next == token) {
         return 32;
     }
 
@@ -539,9 +547,12 @@ runObserveThenReleaseReuse(void)
 static int
 runDoneErrObserveThenReleaseReuse(void)
 {
-    uint64_t status = xtmTcp(PR2_HARNESS_DONE_ERR_OBSERVE_THEN_RELEASE_REUSE);
+    uint64_t token = xtmTcp(PR2_HARNESS_GUEST_OBSERVE_RELEASE_DONE_ERR);
+    uint64_t status = xtmTquery(token);
+    uint64_t next = xtmTcp(PR2_HARNESS_GUEST_RELEASE_REUSE);
 
-    if (tqueryState(status) != XTM_TQUERY_DONE_ERR ||
+    if (token == 0 || next == 0 || next == token ||
+        tqueryState(status) != XTM_TQUERY_DONE_ERR ||
         tqueryErrcode(status) != PR2_ERRCODE_ASYNC_RUNTIME_FAULT) {
         return 33;
     }
@@ -551,11 +562,30 @@ runDoneErrObserveThenReleaseReuse(void)
 }
 
 static int
+runObserveReleaseReuseStaleFault(void)
+{
+    uint64_t token = xtmTcp(PR2_HARNESS_GUEST_OBSERVE_RELEASE_DONE_OK);
+    uint64_t state = xtmTquery(token);
+    uint64_t next = xtmTcp(PR2_HARNESS_GUEST_RELEASE_REUSE);
+
+    if (token == 0 || state != 1 || next == 0 || next == token) {
+        return 41;
+    }
+
+    (void)xtmTquery(token);
+    emitMsg("observe-release-reuse-stale-unreachable\n");
+    return 42;
+}
+
+static int
 runVisibilityReleaseBlocksTerminal(void)
 {
-    uint64_t state = xtmTcp(PR2_HARNESS_VISIBILITY_RELEASE_BLOCKS_TERMINAL);
+    uint64_t token = xtmTcp(PR2_HARNESS_GUEST_VISIBILITY_BLOCKED_TOKEN);
+    uint64_t busy = xtmTquery(token);
+    uint64_t released = xtmTcp(PR2_HARNESS_GUEST_VISIBILITY_RELEASE_DONE_OK);
+    uint64_t done = xtmTquery(token);
 
-    if (state != 1) {
+    if (token == 0 || busy != 0 || released != 1 || done != 1) {
         return 35;
     }
 
@@ -573,6 +603,21 @@ runForeignContextRejected(void)
     }
 
     emitMsg("foreign-context-rejected-ok\n");
+    return 0;
+}
+
+static int
+runForeignTidRejected(void)
+{
+    uint64_t token = xtmTcp(PR2_HARNESS_FOREIGN_TID_REJECTED_TOKEN);
+    uint64_t state = xtmTquery(token);
+    uint64_t next = xtmTcp(0);
+
+    if (token == 0 || state != 1 || next == 0 || next == token) {
+        return 43;
+    }
+
+    emitMsg("foreign-tid-rejected-ok\n");
     return 0;
 }
 
@@ -748,11 +793,17 @@ main(int argc, char **argv)
     if (strcmp(mode, "done-err-observe-then-release-reuse") == 0) {
         return runDoneErrObserveThenReleaseReuse();
     }
+    if (strcmp(mode, "observe-release-reuse-stale-fault") == 0) {
+        return runObserveReleaseReuseStaleFault();
+    }
     if (strcmp(mode, "visibility-release-blocks-terminal") == 0) {
         return runVisibilityReleaseBlocksTerminal();
     }
     if (strcmp(mode, "foreign-context-rejected") == 0) {
         return runForeignContextRejected();
+    }
+    if (strcmp(mode, "foreign-tid-rejected") == 0) {
+        return runForeignTidRejected();
     }
     if (strcmp(mode, "terr-owner-from-accepted-slot") == 0) {
         return runTerrOwnerFromAcceptedSlot();

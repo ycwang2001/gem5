@@ -42,6 +42,12 @@ enum class Pr2HarnessMode : uint64_t
     ForeignContextRejected = 0x5052320000000012ULL,
     TerrOwnerFromAcceptedSlot = 0x5052320000000013ULL,
     SplitReleaseLedger = 0x5052320000000014ULL,
+    GuestObserveReleaseDoneOk = 0x5052320000000015ULL,
+    GuestObserveReleaseDoneErr = 0x5052320000000016ULL,
+    GuestReleaseReuse = 0x5052320000000017ULL,
+    ForeignTidRejectedToken = 0x5052320000000018ULL,
+    GuestVisibilityBlockedToken = 0x5052320000000019ULL,
+    GuestVisibilityReleaseDoneOk = 0x505232000000001aULL,
 };
 
 class LpuO3Bridge
@@ -99,6 +105,7 @@ class LpuO3Bridge
     LPUTile &owner;
     AttemptTable attempts;
     ResponseCache acceptedResponses;
+    std::unordered_map<ThreadID, uint64_t> pr2GuestReleaseTokenBits;
 };
 
 } // namespace gem5::lpu
