@@ -545,6 +545,17 @@ SmemSubsystem::applyStallStat(SramStallReason reason)
     stats.reqStallsByReason[static_cast<unsigned>(reason)]++;
 }
 
+void
+SmemSubsystem::commitCpuSynchronousWrite()
+{
+    fatal_if(!pendingWrite.valid,
+             "%s expected a pending synchronous CPU write\n",
+             subsystemName.c_str());
+    commitWrite(pendingWrite.req, pendingWrite.projection);
+    pendingWrite = PendingWrite{};
+    acceptedBankGroupMaskThisTick = 0;
+}
+
 SramAdmission
 SmemSubsystem::tryAcceptInternal(const SramPortReq &req)
 {
@@ -741,6 +752,100 @@ SmemSubsystem::takeResp(SramClientId client)
 }
 
 SmemSubsystem::PacketAccessResult
+SmemSubsystem::serviceCpuRead(PacketPtr pkt)
+{
+    const auto size = pkt->getSize();
+    std::vector<uint8_t> packet_data(size, 0);
+    Addr local_addr = localOffset(pkt->getAddr());
+    uint32_t copied = 0;
+
+    while (copied < size) {
+        const uint32_t lane_window_remaining =
+            maxRequestBytes - ((local_addr + copied) & (maxRequestBytes - 1));
+        const uint16_t chunk = std::min<uint32_t>(
+            std::min<uint32_t>(maxRequestBytes, lane_window_remaining),
+            size - copied);
+        SramPortReq req;
+        req.header.sourceModule = "CpuLoadStore";
+        req.header.destModule = "SmemSubsystem";
+        req.op = SramOp::Read;
+        req.addr = local_addr + copied;
+        req.bytes = chunk;
+        req.layoutRow = smemLinearLayoutRow();
+        req.clientId = SramClientId::CpuLoadStore;
+
+        auto admission = tryAcceptInternal(req);
+        if (admission.status != LpuStatus::Accept) {
+            return admission.rejectReason == SramRejectReason::BoundsFault ?
+                PacketAccessResult::BadAddress :
+                PacketAccessResult::BadCommand;
+        }
+        auto resp = takeResp(SramClientId::CpuLoadStore);
+        if (!resp || resp->status != LpuStatus::DoneOk) {
+            return PacketAccessResult::BadCommand;
+        }
+
+        for (uint16_t i = 0; i < resp->projection.bytes; ++i) {
+            const auto &span_byte = resp->projection.byteMap[i];
+            packet_data[copied + i] =
+                resp->readData.data[span_byte.containerLane];
+        }
+        copied += chunk;
+        acceptedBankGroupMaskThisTick = 0;
+    }
+
+    pkt->setData(packet_data.data());
+    ++traceSeq;
+    return PacketAccessResult::Ok;
+}
+
+SmemSubsystem::PacketAccessResult
+SmemSubsystem::serviceCpuWrite(PacketPtr pkt)
+{
+    const auto size = pkt->getSize();
+    const uint8_t *packet_data = pkt->getConstPtr<uint8_t>();
+    Addr local_addr = localOffset(pkt->getAddr());
+    uint32_t copied = 0;
+
+    while (copied < size) {
+        const uint32_t lane_window_remaining =
+            maxRequestBytes - ((local_addr + copied) & (maxRequestBytes - 1));
+        const uint16_t chunk = std::min<uint32_t>(
+            std::min<uint32_t>(maxRequestBytes, lane_window_remaining),
+            size - copied);
+        SramPortReq req;
+        req.header.sourceModule = "CpuLoadStore";
+        req.header.destModule = "SmemSubsystem";
+        req.op = SramOp::Write;
+        req.addr = local_addr + copied;
+        req.bytes = chunk;
+        req.layoutRow = smemLinearLayoutRow();
+        req.clientId = SramClientId::CpuLoadStore;
+        SramSpanProjection projection;
+        if (!projectRequest(req, projection)) {
+            return PacketAccessResult::BadAddress;
+        }
+        for (uint16_t i = 0; i < projection.bytes; ++i) {
+            const auto &span_byte = projection.byteMap[i];
+            req.writeData.data[span_byte.containerLane] =
+                packet_data[copied + i];
+        }
+
+        auto admission = tryAcceptInternal(req);
+        if (admission.status != LpuStatus::Accept) {
+            return admission.rejectReason == SramRejectReason::BoundsFault ?
+                PacketAccessResult::BadAddress :
+                PacketAccessResult::BadCommand;
+        }
+        commitCpuSynchronousWrite();
+        copied += chunk;
+    }
+
+    ++traceSeq;
+    return PacketAccessResult::Ok;
+}
+
+SmemSubsystem::PacketAccessResult
 SmemSubsystem::servicePacket(PacketPtr pkt)
 {
     const auto size = pkt->getSize();
@@ -758,15 +863,22 @@ SmemSubsystem::servicePacket(PacketPtr pkt)
         return PacketAccessResult::BadCommand;
     }
 
-    uint8_t *target = bytes.data() + localOffset(pkt->getAddr());
     if (pkt->isRead()) {
-        pkt->setData(target);
-        stats.cpuLoadBytes += size;
-        ++traceSeq;
+        auto result = serviceCpuRead(pkt);
+        if (result != PacketAccessResult::Ok) {
+            return result;
+        }
     } else if (pkt->isWrite()) {
-        pkt->writeData(target);
-        stats.cpuStoreBytes += size;
-        ++traceSeq;
+        if (pkt->isMaskedWrite()) {
+            DPRINTF(LpuSMEM,
+                    "%s rejects masked CPU packet: %s\n",
+                    subsystemName.c_str(), pkt->print().c_str());
+            return PacketAccessResult::BadCommand;
+        }
+        auto result = serviceCpuWrite(pkt);
+        if (result != PacketAccessResult::Ok) {
+            return result;
+        }
     } else if (pkt->isClean() || pkt->isInvalidate()) {
         DPRINTF(LpuSMEM, "%s accepts cache-maintenance packet: %s\n",
                 subsystemName.c_str(), pkt->print().c_str());

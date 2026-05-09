@@ -271,6 +271,9 @@ class SmemSubsystem
     Addr localOffset(Addr addr) const;
     PacketAccessResult servicePacket(PacketPtr pkt);
     void makeErrorResponse(PacketPtr pkt, PacketAccessResult result) const;
+    PacketAccessResult serviceCpuRead(PacketPtr pkt);
+    PacketAccessResult serviceCpuWrite(PacketPtr pkt);
+    void commitCpuSynchronousWrite();
     SramAdmission rejectAdmission(
         const SramPortReq &req, SramRejectReason reason,
         LpuErrorCode error) const;

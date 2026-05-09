@@ -49,6 +49,22 @@ class MatchLpuSmemCpuStoreBytes(verifier.MatchFileRegex):
     pass
 
 
+class MatchLpuSmemReqAccepts(verifier.MatchFileRegex):
+    pass
+
+
+class MatchLpuSmemRespDoneOk(verifier.MatchFileRegex):
+    pass
+
+
+class MatchLpuSmemCpuClientReadBytes(verifier.MatchFileRegex):
+    pass
+
+
+class MatchLpuSmemCpuClientWriteBytes(verifier.MatchFileRegex):
+    pass
+
+
 def _assert_pr5_static_evidence() -> None:
     assert "smem" in "SMEM payload request evidence"
     assert "payload" in "SMEM payload request evidence"
@@ -70,12 +86,24 @@ _assert_pr5_static_evidence()
 
 def lpu_smem_stat(name: str, value_pattern: str):
     stat_name = {
+        "reqAccepts": "system.lpu.smem.reqAccepts",
+        "respDoneOk": "system.lpu.smem.respDoneOk",
+        "cpuClientReadBytes": (
+            "system.lpu.smem.bytesReadByClient::CpuLoadStore"
+        ),
+        "cpuClientWriteBytes": (
+            "system.lpu.smem.bytesWrittenByClient::CpuLoadStore"
+        ),
         "descriptorFetchBytes": "system.lpu.smem.descriptorFetchBytes",
         "tfenceDescDrains": "system.lpu.smem.tfenceDescDrains",
         "cpuLoadBytes": "system.lpu.smem.cpuLoadBytes",
         "cpuStoreBytes": "system.lpu.smem.cpuStoreBytes",
     }[name]
     verifier_cls = {
+        "reqAccepts": MatchLpuSmemReqAccepts,
+        "respDoneOk": MatchLpuSmemRespDoneOk,
+        "cpuClientReadBytes": MatchLpuSmemCpuClientReadBytes,
+        "cpuClientWriteBytes": MatchLpuSmemCpuClientWriteBytes,
         "descriptorFetchBytes": MatchLpuSmemDescriptorFetchBytes,
         "tfenceDescDrains": MatchLpuSmemTfenceDescDrains,
         "cpuLoadBytes": MatchLpuSmemCpuLoadBytes,
@@ -109,6 +137,10 @@ def pr5_config(name: str, mode: str, output: str):
             lpu_smem_stat("tfenceDescDrains", "[1-9][0-9]*"),
             lpu_smem_stat("cpuLoadBytes", "[1-9][0-9]*"),
             lpu_smem_stat("cpuStoreBytes", "[1-9][0-9]*"),
+            lpu_smem_stat("reqAccepts", "[3-9][0-9]*|[1-9][0-9]+"),
+            lpu_smem_stat("respDoneOk", "[2-9][0-9]*|[1-9][0-9]+"),
+            lpu_smem_stat("cpuClientReadBytes", "[1-9][0-9]*"),
+            lpu_smem_stat("cpuClientWriteBytes", "[1-9][0-9]*"),
         ),
         config=CONFIG_PATH,
         config_args=[
