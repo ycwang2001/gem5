@@ -201,6 +201,48 @@ TEST_F(SmemSubsystemTest, SameBankGroupReplay)
     smem.commitTick();
 }
 
+TEST_F(SmemSubsystemTest, MultiBankGroupHomeFifoSlow)
+{
+    constexpr Addr cross_group_addr = BankGroupBytes - 128;
+    auto write_req = makeReq(
+        SramOp::Write, cross_group_addr, MaxRequestBytes,
+        smemLinearLayoutRow());
+
+    for (uint16_t i = 0; i < MaxRequestBytes; ++i) {
+        const uint8_t lane = (cross_group_addr + i) & 0xff;
+        write_req.writeData.data[lane] =
+            static_cast<uint8_t>((i * 17 + 3) & 0xff);
+    }
+
+    auto admission = smem.tryAcceptInternal(write_req);
+    EXPECT_EQ(admission.status, LpuStatus::Accept);
+    EXPECT_NE(admission.token.value, 0);
+    EXPECT_FALSE(smem.respReady(SramClientId::BackendUnitTest));
+    smem.commitTick();
+
+    const auto resp = expectRead(
+        makeReq(SramOp::Read, cross_group_addr, MaxRequestBytes,
+                smemLinearLayoutRow()));
+
+    EXPECT_EQ(resp.projection.layoutEntry, LayoutRowId::TdmaG2SLinear);
+    EXPECT_EQ(resp.projection.homeBankGroupId, 0);
+    EXPECT_EQ(resp.projection.touchedBankGroupMask, 0x3);
+    EXPECT_FALSE(resp.projection.singleBankGroup);
+    EXPECT_FALSE(resp.projection.peakClean);
+
+    for (uint16_t i = 0; i < MaxRequestBytes; ++i) {
+        const Addr normalized = cross_group_addr + i;
+        const uint8_t lane = normalized & 0xff;
+        const auto &span_byte = resp.projection.byteMap[i];
+        EXPECT_EQ(span_byte.containerLane, lane);
+        EXPECT_EQ(span_byte.normalizedAddr, normalized);
+        EXPECT_EQ(span_byte.bankGroupId, i < 128 ? 0 : 1);
+        EXPECT_EQ(span_byte.bankInGroup, linearBankInGroup(normalized));
+        EXPECT_EQ(resp.readData.data[lane],
+                  static_cast<uint8_t>((i * 17 + 3) & 0xff));
+    }
+}
+
 TEST_F(SmemSubsystemTest, RightRowChunkSwizzledProjection)
 {
     const auto xor_resp = expectRead(
