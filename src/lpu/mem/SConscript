@@ -1,0 +1,11 @@
+# -*- mode:python -*-
+
+Import('*')
+
+Source('SmemSubsystem.cc')
+
+GTest('smem_subsystem.test', 'SmemSubsystem.test.cc',
+      'SmemSubsystem.cc', '../../mem/packet.cc', '../../sim/bufval.cc',
+      '../../base/statistics.cc',
+      '../../base/stats/group.cc', '../../base/stats/info.cc',
+      with_tag('gem5 serialize'))

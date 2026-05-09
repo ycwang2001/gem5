@@ -1870,19 +1870,27 @@ def validate_pr5_smem_subsystem(repo_root: Path, failures) -> None:
         "src/lpu/mem/SmemSubsystem.hh",
         "src/lpu/mem/SmemSubsystem.cc",
         "src/lpu/mem/SConscript",
+        "src/lpu/mem/SmemSubsystem.test.cc",
         "tests/gem5/lpu/test_pr5.py",
     )
     for rel_path in required:
         require_file(repo_root, failures, rel_path)
 
     mem_sconscript = repo_root / "src" / "lpu" / "mem" / "SConscript"
-    if mem_sconscript.is_file() and "SmemSubsystem.cc" not in read_text(mem_sconscript):
-        add_failure(
-            failures,
-            "pr5-evidence",
-            "src/lpu/mem/SConscript",
-            "missing SmemSubsystem.cc source registration",
-        )
+    if mem_sconscript.is_file():
+        text = read_text(mem_sconscript)
+        for marker, detail in (
+            ("SmemSubsystem.cc", "missing SmemSubsystem.cc source registration"),
+            ("GTest('smem_subsystem.test'", "missing SMEM GTest target"),
+            ("SmemSubsystem.test.cc", "missing SMEM GTest source registration"),
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr5-evidence",
+                    "src/lpu/mem/SConscript",
+                    detail,
+                )
 
     smem_hh = repo_root / "src" / "lpu" / "mem" / "SmemSubsystem.hh"
     if smem_hh.is_file():
@@ -1998,6 +2006,30 @@ def validate_pr5_smem_subsystem(repo_root: Path, failures) -> None:
                 "src/lpu/mem/SmemSubsystem.cc",
                 "missing chunk_phase_12 projection formula",
             )
+
+    smem_test = repo_root / "src" / "lpu" / "mem" / "SmemSubsystem.test.cc"
+    if smem_test.is_file():
+        text = read_text(smem_test)
+        for marker in (
+            "ProfileGeometry2Bg",
+            "LinearProjectionReadWrite",
+            "LayoutInvalidRejectNoFifo",
+            "BoundsRejectNoFifo",
+            "SameBankGroupReplay",
+            "RightRowChunkSwizzledProjection",
+            "smemPower2Xor16LayoutRow",
+            "smemChunkPhase12LayoutRow",
+            "SramReplayReason::SameCycleSameBankGroup",
+            "SramRejectReason::LayoutInvalid",
+            "SramRejectReason::BoundsFault",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr5-evidence",
+                    "src/lpu/mem/SmemSubsystem.test.cc",
+                    f"missing SMEM unit-test marker {marker}",
+                )
 
     lpu_cc = repo_root / "src" / "lpu" / "LPUTile.cc"
     if lpu_cc.is_file():
