@@ -35,6 +35,8 @@ enum class XtmCommitStallReason
     DescriptorParserBusy,
     CompletionSlotUnavailable,
     TargetQueueFull,
+    TAddrRefcountUnavailable,
+    TAddrAllocatorBusy,
     TokenBusy,
     FrontendPipelineBusy,
     LpuDrainInProgress,

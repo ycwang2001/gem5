@@ -62,6 +62,7 @@ system.cpu.createThreads()
 
 root = Root(full_system=False, system=system)
 m5.instantiate(args.checkpoint_restore)
+process.map(int(args.smem_base, 0), int(args.smem_base, 0), 0x40000, False)
 
 if args.instantiate_only:
     print("LPUTile PR0 config instantiated")

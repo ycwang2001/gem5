@@ -525,11 +525,13 @@ def validate_source(repo_root: Path, failures, path: Path) -> None:
             re.compile(
                 r"LpuStatsRoot::LpuStatsRoot\s*\([^)]*parent[^)]*\)"
                 r"\s*:\s*o3\s*\(\s*parent\s*\).*"
-                r"smem\s*\(\s*parent\s*,\s*\"smem\"\s*\).*"
-                r"tmem\s*\(\s*parent\s*,\s*\"tmem\"\s*\)",
+                r"mma\s*\(\s*parent\s*\).*"
+                r"drain\s*\(\s*parent\s*\).*"
+                r"checkpoint\s*\(\s*parent\s*\).*"
+                r"trace\s*\(\s*parent\s*\)",
                 re.DOTALL,
             ),
-            "LPU stats groups must be registered directly under LPUTile",
+            "LPU root stats groups must be registered directly under LPUTile",
             "stats",
         ),
     )
@@ -1665,6 +1667,377 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
                 )
 
 
+def validate_pr4_taddr_table(repo_root: Path, failures) -> None:
+    required = (
+        "src/lpu/state/taddr_table.hh",
+        "src/lpu/state/taddr_table.cc",
+        "src/lpu/state/SConscript",
+        "tests/gem5/lpu/test_pr4.py",
+    )
+    for rel_path in required:
+        require_file(repo_root, failures, rel_path)
+
+    state_sconscript = repo_root / "src" / "lpu" / "state" / "SConscript"
+    if state_sconscript.is_file() and "taddr_table.cc" not in read_text(state_sconscript):
+        add_failure(
+            failures,
+            "pr4-evidence",
+            "src/lpu/state/SConscript",
+            "missing taddr_table.cc source registration",
+        )
+
+    table_hh = repo_root / "src" / "lpu" / "state" / "taddr_table.hh"
+    if table_hh.is_file():
+        text = read_text(table_hh)
+        for marker in (
+            "class TAddrTable",
+            "struct TAddrBits",
+            "encodeTAddr",
+            "decodeTAddr",
+            "tryAllocAtRobHead",
+            "tryFreeAtRobHead",
+            "lookup",
+            "tryAcquireRefs",
+            "commitAccept",
+            "abortAccept",
+            "tryReleaseRefs",
+            "TAddrEntry",
+            "freeLock",
+            "protectionGeneration",
+            "bytesByClass",
+            "bytesByPlacementGroup",
+            "serialize",
+            "unserialize",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr4-evidence",
+                    "src/lpu/state/taddr_table.hh",
+                    f"missing TAddrTable interface marker {marker}",
+                )
+
+    table_cc = repo_root / "src" / "lpu" / "state" / "taddr_table.cc"
+    if table_cc.is_file():
+        text = read_text(table_cc)
+        for marker in (
+            "TAddrTable::tryAllocAtRobHead",
+            "TAddrTable::tryFreeAtRobHead",
+            "TAddrTable::lookup",
+            "TAddrTable::tryAcquireRefs",
+            "TAddrTable::commitAccept",
+            "TAddrTable::tryReleaseRefs",
+            "allocationQuantumBytes",
+            "windowBytes",
+            "taddrKind",
+            "findFreeRange",
+            "bumpEntryEpoch",
+            "returnSlotToFree",
+            "lookupInEntries",
+            "BoundsFault",
+            "ProtectionFault",
+            "StaleTAddr",
+            "parityValid",
+            "taddrEntryRefcnt",
+            "taddrFreeFifo",
+            "taddrEpochWrapBlocked",
+            "seenFree",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr4-evidence",
+                    "src/lpu/state/taddr_table.cc",
+                    f"missing TAddrTable behavior marker {marker}",
+                )
+        if not re.search(
+            r"encodeTAddr.*?slot.*?epoch.*?classTag.*?kind",
+            text,
+            re.DOTALL,
+        ):
+            add_failure(
+                failures,
+                "pr4-evidence",
+                "src/lpu/state/taddr_table.cc",
+                "TAddr encoding must include slot, epoch, class tag, and kind",
+            )
+        if not re.search(
+            r"tryFreeAtRobHead.*?refcnt.*?freeLock",
+            text,
+            re.DOTALL,
+        ):
+            add_failure(
+                failures,
+                "pr4-evidence",
+                "src/lpu/state/taddr_table.cc",
+                "tfree must reject live refcount or free-locked handles",
+            )
+
+    lpu_hh = repo_root / "src" / "lpu" / "LPUTile.hh"
+    if lpu_hh.is_file() and "std::unique_ptr<TAddrTable>" not in read_text(lpu_hh):
+        add_failure(
+            failures,
+            "pr4-evidence",
+            "src/lpu/LPUTile.hh",
+            "missing LPUTile TAddrTable ownership",
+        )
+
+    lpu_cc = repo_root / "src" / "lpu" / "LPUTile.cc"
+    if lpu_cc.is_file():
+        text = read_text(lpu_cc)
+        for marker in (
+            "std::make_unique<TAddrTable>",
+            "taddrTable->drain()",
+            "taddrTable->serialize(cp)",
+            "taddrTable->unserialize(cp)",
+            "taddrTable->evaluate()",
+            "taddrTable->commitTick()",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr4-evidence",
+                    "src/lpu/LPUTile.cc",
+                    f"missing LPUTile TAddrTable hook {marker}",
+                )
+
+    bridge_cc = repo_root / "src" / "lpu" / "o3" / "LpuO3Bridge.cc"
+    if bridge_cc.is_file():
+        text = read_text(bridge_cc)
+        for marker in (
+            "TAddrAllocReq",
+            "tryAllocAtRobHead",
+            "TAddrFreeReq",
+            "tryFreeAtRobHead",
+            "XtmOpcode::Talloc",
+            "XtmOpcode::Tfree",
+            "TAddrAllocatorBusy",
+            "TAddrRefcountUnavailable",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr4-evidence",
+                    "src/lpu/o3/LpuO3Bridge.cc",
+                    f"missing bridge TAddrTable marker {marker}",
+                )
+
+    pr4_test = repo_root / "tests" / "gem5" / "lpu" / "test_pr4.py"
+    if pr4_test.is_file():
+        text = read_text(pr4_test)
+        for marker in (
+            "lpu_pr4_taddr_alloc_free_lifecycle",
+            "lpu_pr4_taddr_class_tag_and_placement",
+            "lpu_pr4_taddr_precise_faults",
+            "lpu_pr4_stale_tfree_precise_fault",
+            "lpu_pr4_malformed_talloc_precise_fault",
+            'lpu_taddr_stat("allocAccepted", allocs)',
+            'lpu_taddr_stat("freeAccepted", frees)',
+            "_assert_pr4_static_evidence",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr4-evidence",
+                    "tests/gem5/lpu/test_pr4.py",
+                    f"missing PR4 runtime evidence marker {marker}",
+                )
+
+    xtm_guest = repo_root / "tests" / "test-progs" / "lpu-xtm-pr1" / \
+        "src" / "lpu-xtm-pr1.c"
+    if xtm_guest.is_file():
+        text = read_text(xtm_guest)
+        for marker in (
+            "pr4-taddr-alloc-free-reuse",
+            "pr4-taddr-class-placement",
+            "pr4-stale-tfree",
+            "pr4-malformed-talloc",
+            "TADDR_KIND_V12",
+            "TADDR_SLOT_MASK",
+            "TADDR_EPOCH_MASK",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr4-evidence",
+                    "tests/test-progs/lpu-xtm-pr1/src/lpu-xtm-pr1.c",
+                    f"missing PR4 guest mode {marker}",
+                )
+
+
+def validate_pr5_smem_subsystem(repo_root: Path, failures) -> None:
+    required = (
+        "src/lpu/mem/SmemSubsystem.hh",
+        "src/lpu/mem/SmemSubsystem.cc",
+        "src/lpu/mem/SConscript",
+        "tests/gem5/lpu/test_pr5.py",
+    )
+    for rel_path in required:
+        require_file(repo_root, failures, rel_path)
+
+    mem_sconscript = repo_root / "src" / "lpu" / "mem" / "SConscript"
+    if mem_sconscript.is_file() and "SmemSubsystem.cc" not in read_text(mem_sconscript):
+        add_failure(
+            failures,
+            "pr5-evidence",
+            "src/lpu/mem/SConscript",
+            "missing SmemSubsystem.cc source registration",
+        )
+
+    smem_hh = repo_root / "src" / "lpu" / "mem" / "SmemSubsystem.hh"
+    if smem_hh.is_file():
+        text = read_text(smem_hh)
+        for marker in (
+            "enum class SramOp",
+            "enum class SramClientId",
+            "struct LayoutRow",
+            "struct BytePayload256",
+            "struct SramPortReq",
+            "struct SramPortResp",
+            "struct SramSpanProjection",
+            "SramAdmission tryAcceptInternal",
+            "std::optional<SramPortResp> takeResp",
+            "smemLinearLayoutRow",
+            "smemPower2Xor16LayoutRow",
+            "smemChunkPhase12LayoutRow",
+            "reqRejectsByReason",
+            "bytesReadByClient",
+            "bytesWrittenByClient",
+            "descriptorFetchBytes",
+            "tfenceDescDrains",
+            "traceSeq",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr5-evidence",
+                    "src/lpu/mem/SmemSubsystem.hh",
+                    f"missing SMEM interface marker {marker}",
+                )
+        forbidden = (
+            "byteMask",
+            "byte_mask",
+            "callerBankGroup",
+            "bank_group_id",
+            "readModifyWrite",
+            "read_modify_write",
+            "clientPriority",
+            "priority",
+        )
+        req_match = re.search(
+            r"struct\s+SramPortReq\s*\{(?P<body>.*?)^\};",
+            text,
+            re.MULTILINE | re.DOTALL,
+        )
+        if not req_match:
+            add_failure(
+                failures,
+                "pr5-evidence",
+                "src/lpu/mem/SmemSubsystem.hh",
+                "missing SramPortReq body for field audit",
+            )
+        else:
+            body = req_match.group("body")
+            for marker in forbidden:
+                if marker in body:
+                    add_failure(
+                        failures,
+                        "pr5-evidence",
+                        "src/lpu/mem/SmemSubsystem.hh",
+                        f"SramPortReq exposes forbidden field {marker}",
+                    )
+
+    smem_cc = repo_root / "src" / "lpu" / "mem" / "SmemSubsystem.cc"
+    if smem_cc.is_file():
+        text = read_text(smem_cc)
+        for marker in (
+            "SmemSubsystem::tryAcceptInternal",
+            "SmemSubsystem::projectRequest",
+            "SmemSubsystem::projectByte",
+            "SmemSubsystem::commitWrite",
+            "SmemSubsystem::makeResponse",
+            "SmemSubsystem::readDescriptor",
+            "SmemSubsystem::beginTfenceDesc",
+            "LayoutInvalid",
+            "BoundsFault",
+            "SameCycleSameBankGroup",
+            "smemLinearLayoutRow",
+            "smemPower2Xor16LayoutRow",
+            "smemChunkPhase12LayoutRow",
+            "bankGroupBytes",
+            "bankWordBytes",
+            "SERIALIZE_CONTAINER(bytes)",
+            "smemRespProjectionAddr",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr5-evidence",
+                    "src/lpu/mem/SmemSubsystem.cc",
+                    f"missing SMEM behavior marker {marker}",
+                )
+        if not re.search(
+            r"projectByte.*?Power2Xor16.*?row16.*?col_chunk.*?physical_bank",
+            text,
+            re.DOTALL,
+        ):
+            add_failure(
+                failures,
+                "pr5-evidence",
+                "src/lpu/mem/SmemSubsystem.cc",
+                "missing power2_xor16 projection formula",
+            )
+        if not re.search(
+            r"projectByte.*?ChunkPhase12.*?row_phase_12.*?chunk_phase_12",
+            text,
+            re.DOTALL,
+        ):
+            add_failure(
+                failures,
+                "pr5-evidence",
+                "src/lpu/mem/SmemSubsystem.cc",
+                "missing chunk_phase_12 projection formula",
+            )
+
+    lpu_cc = repo_root / "src" / "lpu" / "LPUTile.cc"
+    if lpu_cc.is_file():
+        text = read_text(lpu_cc)
+        for marker in (
+            "std::make_unique<SmemSubsystem>",
+            "smemSubsystem->hasPendingCommit()",
+            "smemSubsystem->evaluate()",
+            "smemSubsystem->commitTick()",
+            "smemSubsystem->serialize(cp)",
+            "smemSubsystem->unserialize(cp)",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr5-evidence",
+                    "src/lpu/LPUTile.cc",
+                    f"missing LPUTile SMEM hook {marker}",
+                )
+
+    pr5_test = repo_root / "tests" / "gem5" / "lpu" / "test_pr5.py"
+    if pr5_test.is_file():
+        text = read_text(pr5_test)
+        for marker in (
+            "lpu_pr5_smem_cpu_store_tfence_descriptor_fetch",
+            "lpu_pr5_smem_descriptor_mutation_after_accept",
+            "lpu_smem_stat",
+            "system.lpu.smem.descriptorFetchBytes",
+            "system.lpu.smem.tfenceDescDrains",
+            "_assert_pr5_static_evidence",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr5-evidence",
+                    "tests/gem5/lpu/test_pr5.py",
+                    f"missing PR5 runtime evidence marker {marker}",
+                )
+
+
 def main() -> int:
     args = parse_args()
     repo_root = args.repo_root.resolve()
@@ -1691,6 +2064,8 @@ def main() -> int:
         validate_xtm_docs(repo_root, failures)
         validate_pr1_xtm_bridge(repo_root, failures)
         validate_pr2_completion_table(repo_root, failures)
+        validate_pr4_taddr_table(repo_root, failures)
+        validate_pr5_smem_subsystem(repo_root, failures)
         validate_no_non_pr0_claims(repo_root, failures)
     except OSError as exc:
         print(f"PR evidence: ERROR\nERROR {exc}")

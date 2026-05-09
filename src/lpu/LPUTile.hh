@@ -9,6 +9,7 @@
 #include "base/statistics.hh"
 #include "lpu/Xtm.hh"
 #include "mem/port.hh"
+#include "mem/tport.hh"
 #include "params/LPUTile.hh"
 #include "sim/clocked_object.hh"
 
@@ -22,6 +23,8 @@ namespace lpu
 
 class CompletionTable;
 class LpuO3Bridge;
+class SmemSubsystem;
+class TAddrTable;
 class TensorFrontEnd;
 
 class LPUTile : public ClockedObject
@@ -51,16 +54,14 @@ class LPUTile : public ClockedObject
   private:
     friend class LpuO3Bridge;
 
-    class CpuSidePort : public ResponsePort
+    class CpuSidePort : public SimpleTimingPort
     {
       public:
         CpuSidePort(const std::string &name, LPUTile &tile);
 
       protected:
         Tick recvAtomic(PacketPtr pkt) override;
-        bool recvTimingReq(PacketPtr pkt) override;
         void recvFunctional(PacketPtr pkt) override;
-        void recvRespRetry() override;
         AddrRangeList getAddrRanges() const override;
 
       private:
@@ -88,14 +89,6 @@ class LPUTile : public ClockedObject
         statistics::Scalar commitStallAccept;
         statistics::Scalar xtmSquashed;
         statistics::Scalar preAcceptSquash;
-    };
-
-    struct SramStats : public statistics::Group
-    {
-        SramStats(statistics::Group *parent, const char *name);
-
-        statistics::Scalar bytesByClient;
-        statistics::Scalar replays;
     };
 
     struct MmaStats : public statistics::Group
@@ -135,8 +128,6 @@ class LPUTile : public ClockedObject
         explicit LpuStatsRoot(statistics::Group *parent);
 
         O3Stats o3;
-        SramStats smem;
-        SramStats tmem;
         MmaStats mma;
         DrainStats drain;
         CheckpointStats checkpoint;
@@ -144,7 +135,6 @@ class LPUTile : public ClockedObject
     };
 
     void validateParams(const Params &p) const;
-    void rejectSmemAccess(PacketPtr pkt) const;
     void scheduleTickIfNeeded();
     void scheduleTickForRestoredWork();
     void processTick();
@@ -159,6 +149,8 @@ class LPUTile : public ClockedObject
     GmemPort gmemPort;
     EventFunctionWrapper tickEvent;
     std::unique_ptr<CompletionTable> completionTable;
+    std::unique_ptr<TAddrTable> taddrTable;
+    std::unique_ptr<SmemSubsystem> smemSubsystem;
     std::unique_ptr<TensorFrontEnd> tensorFrontEnd;
     std::unique_ptr<LpuO3Bridge> o3Bridge;
 

@@ -3,3 +3,4 @@
 Import('*')
 
 Source('completion_table.cc')
+Source('taddr_table.cc')

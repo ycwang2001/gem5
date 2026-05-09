@@ -49,6 +49,7 @@ enum class Pr2HarnessMode : uint64_t
     GuestVisibilityBlockedToken = 0x5052320000000019ULL,
     GuestVisibilityReleaseDoneOk = 0x505232000000001aULL,
     ForeignReleaseOwnerRejected = 0x505232000000001bULL,
+    ReturnLastDescriptorDigest = 0x505232000000001cULL,
 };
 
 class LpuO3Bridge

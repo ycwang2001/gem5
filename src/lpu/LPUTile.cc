@@ -2,11 +2,12 @@
 
 #include "base/logging.hh"
 #include "debug/LpuDrain.hh"
-#include "debug/LpuSMEM.hh"
 #include "debug/LpuTrace.hh"
 #include "lpu/frontend/TensorFrontEnd.hh"
+#include "lpu/mem/SmemSubsystem.hh"
 #include "lpu/o3/LpuO3Bridge.hh"
 #include "lpu/state/completion_table.hh"
+#include "lpu/state/taddr_table.hh"
 #include "mem/packet.hh"
 #include "sim/serialize.hh"
 #include "sim/system.hh"
@@ -17,33 +18,20 @@ namespace lpu
 {
 
 LPUTile::CpuSidePort::CpuSidePort(const std::string &name, LPUTile &tile)
-    : ResponsePort(name), tile(tile)
+    : SimpleTimingPort(name, &tile), tile(tile)
 {
 }
 
 Tick
 LPUTile::CpuSidePort::recvAtomic(PacketPtr pkt)
 {
-    tile.rejectSmemAccess(pkt);
-    return 0;
-}
-
-bool
-LPUTile::CpuSidePort::recvTimingReq(PacketPtr pkt)
-{
-    tile.rejectSmemAccess(pkt);
-    return true;
+    return tile.smemSubsystem->accessCpuPacket(pkt);
 }
 
 void
 LPUTile::CpuSidePort::recvFunctional(PacketPtr pkt)
 {
-    tile.rejectSmemAccess(pkt);
-}
-
-void
-LPUTile::CpuSidePort::recvRespRetry()
-{
+    tile.smemSubsystem->accessFunctional(pkt);
 }
 
 AddrRangeList
@@ -91,15 +79,6 @@ LPUTile::O3Stats::O3Stats(statistics::Group *parent)
 {
 }
 
-LPUTile::SramStats::SramStats(statistics::Group *parent, const char *name)
-    : statistics::Group(parent, name),
-      ADD_STAT(bytesByClient, statistics::units::Byte::get(),
-               "Bytes accepted by SRAM client"),
-      ADD_STAT(replays, statistics::units::Count::get(),
-               "SRAM accesses replayed before service")
-{
-}
-
 LPUTile::MmaStats::MmaStats(statistics::Group *parent)
     : statistics::Group(parent, "mma"),
       ADD_STAT(microtilesIssued, statistics::units::Count::get(),
@@ -138,8 +117,6 @@ LPUTile::TraceStats::TraceStats(statistics::Group *parent)
 
 LPUTile::LpuStatsRoot::LpuStatsRoot(statistics::Group *parent)
     : o3(parent),
-      smem(parent, "smem"),
-      tmem(parent, "tmem"),
       mma(parent),
       drain(parent),
       checkpoint(parent),
@@ -155,8 +132,13 @@ LPUTile::LPUTile(const Params &p)
       tickEvent([this]{ processTick(); }, name() + ".tick"),
       completionTable(std::make_unique<CompletionTable>(
           name() + ".completion", p.completion_entries, this)),
+      taddrTable(std::make_unique<TAddrTable>(
+          name() + ".taddr", p.tmem_size, this)),
+      smemSubsystem(std::make_unique<SmemSubsystem>(
+          name() + ".smem_subsystem", p.smem_base, p.smem_size, this)),
       tensorFrontEnd(std::make_unique<TensorFrontEnd>(
-          name() + ".tfe", *completionTable, p.tcp_queue_entries)),
+          name() + ".tfe", *completionTable, *smemSubsystem,
+          p.tcp_queue_entries)),
       o3Bridge(std::make_unique<LpuO3Bridge>(*this)),
       smemBase(p.smem_base),
       smemSize(p.smem_size),
@@ -294,8 +276,16 @@ DrainState
 LPUTile::drain()
 {
     ++stats.drain.requests;
+    if (smemSubsystem->drain() != DrainState::Drained) {
+        DPRINTF(LpuDrain, "LPUTile drain waits on SMEM subsystem\n");
+        return DrainState::Draining;
+    }
     if (completionTable->drain() != DrainState::Drained) {
         DPRINTF(LpuDrain, "LPUTile drain waits on completion reservations\n");
+        return DrainState::Draining;
+    }
+    if (taddrTable->drain() != DrainState::Drained) {
+        DPRINTF(LpuDrain, "LPUTile drain waits on TAddrTable\n");
         return DrainState::Draining;
     }
     DPRINTF(LpuDrain, "LPUTile drained\n");
@@ -305,7 +295,9 @@ LPUTile::drain()
 void
 LPUTile::drainResume()
 {
-    if (completionTable->hasSerializableLiveState()) {
+    if (smemSubsystem->hasPendingCommit() ||
+        completionTable->hasSerializableLiveState() ||
+        taddrTable->hasSerializableLiveState()) {
         DPRINTF(LpuDrain,
                 "LPUTile drain resume reschedules restored LPU work\n");
         scheduleTickForRestoredWork();
@@ -339,7 +331,9 @@ LPUTile::serialize(CheckpointOut &cp) const
     paramOut(cp, "traceIncludePayloadDigest", traceIncludePayloadDigest);
     paramOut(cp, "traceIncludePayloadPreview", traceIncludePayloadPreview);
     paramOut(cp, "traceMaxQueuedRecords", traceMaxQueuedRecords);
+    smemSubsystem->serialize(cp);
     completionTable->serialize(cp);
+    taddrTable->serialize(cp);
     tensorFrontEnd->serialize(cp);
     o3Bridge->serialize(cp);
 }
@@ -413,24 +407,19 @@ LPUTile::unserialize(CheckpointIn &cp)
              restoredTraceMaxQueuedRecords != traceMaxQueuedRecords,
              "%s checkpoint manifest does not match current config\n",
              name());
+    smemSubsystem->unserialize(cp);
     completionTable->unserialize(cp);
+    taddrTable->unserialize(cp);
     tensorFrontEnd->unserialize(cp);
     o3Bridge->unserialize(cp);
 }
 
 void
-LPUTile::rejectSmemAccess(PacketPtr pkt) const
-{
-    DPRINTF(LpuSMEM, "Rejecting shell SMEM access: %s\n",
-            pkt->print().c_str());
-    panic("LPUTile shell does not implement SMEM payload access: %s\n",
-          pkt->print().c_str());
-}
-
-void
 LPUTile::scheduleTickIfNeeded()
 {
-    if (completionTable->hasPendingCommit() && !tickEvent.scheduled()) {
+    if ((smemSubsystem->hasPendingCommit() ||
+         completionTable->hasPendingCommit() ||
+         taddrTable->hasPendingCommit()) && !tickEvent.scheduled()) {
         schedule(tickEvent, clockEdge(Cycles(1)));
     }
 }
@@ -446,10 +435,16 @@ LPUTile::scheduleTickForRestoredWork()
 void
 LPUTile::processTick()
 {
+    smemSubsystem->evaluate();
+    smemSubsystem->commitTick();
+    taddrTable->evaluate();
+    taddrTable->commitTick();
     completionTable->evaluate();
     completionTable->commitTick();
 
-    if (completionTable->hasPendingCommit()) {
+    if (smemSubsystem->hasPendingCommit() ||
+        completionTable->hasPendingCommit() ||
+        taddrTable->hasPendingCommit()) {
         schedule(tickEvent, clockEdge(Cycles(1)));
     }
 }

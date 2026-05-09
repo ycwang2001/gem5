@@ -9,6 +9,7 @@
 #include "lpu/LPUTile.hh"
 #include "lpu/frontend/TensorFrontEnd.hh"
 #include "lpu/state/completion_table.hh"
+#include "lpu/state/taddr_table.hh"
 #include "sim/serialize.hh"
 
 namespace gem5
@@ -44,6 +45,19 @@ tfeStallReason(const TensorFrontEndAcceptResp &resp)
         return XtmCommitStallReason::LpuDrainInProgress;
       default:
         return XtmCommitStallReason::CompletionSlotUnavailable;
+    }
+}
+
+XtmCommitStallReason
+taddrStallReason(const LpuRespHeader &header)
+{
+    switch (header.backpressure) {
+      case LpuBackpressureClass::DrainBlocked:
+        return XtmCommitStallReason::LpuDrainInProgress;
+      case LpuBackpressureClass::CreditUnavailable:
+        return XtmCommitStallReason::TAddrRefcountUnavailable;
+      default:
+        return XtmCommitStallReason::TAddrAllocatorBusy;
     }
 }
 
@@ -252,6 +266,14 @@ XtmO3Response
 LpuO3Bridge::runPr2Harness(
     const XtmO3Command &cmd, Pr2HarnessMode mode)
 {
+    if (mode == Pr2HarnessMode::ReturnLastDescriptorDigest) {
+        ++owner.stats.o3.xtmAccepted;
+        auto response = completed(
+            owner.tensorFrontEnd->lastAcceptedDescriptorDigest(), true);
+        recordAccepted(cmd, response);
+        return response;
+    }
+
     if (mode == Pr2HarnessMode::ReserveAbort) {
         auto reserve_req = makeReserveReq(cmd, CompletionEngine::Tcp, 0);
         auto reserve_resp = owner.completionTable->reserveAccept(reserve_req);
@@ -1276,6 +1298,7 @@ LpuO3Bridge::runPr2Harness(
       case Pr2HarnessMode::GuestVisibilityBlockedToken:
       case Pr2HarnessMode::GuestVisibilityReleaseDoneOk:
       case Pr2HarnessMode::ForeignReleaseOwnerRejected:
+      case Pr2HarnessMode::ReturnLastDescriptorDigest:
         break;
     }
 
@@ -1531,24 +1554,61 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
 
     switch (cmd.opcode) {
       case XtmOpcode::Talloc:
-        ++owner.stats.o3.xtmAccepted;
-        DPRINTF(LpuO3,
-                "XTM talloc shell completed with zero taddr "
-                "[tid:%u] [sn:%llu]\n",
-                cmd.tid, cmd.seqNum);
         {
-            auto response = completed(0, true);
+            TAddrAllocReq req;
+            req.header = bridgeHeader(cmd, "TAddrTable");
+            req.requestWord = cmd.rs1;
+            auto alloc_resp = owner.taddrTable->tryAllocAtRobHead(req);
+
+            if (alloc_resp.status == LpuStatus::Stall) {
+                const auto stall_reason = taddrStallReason(alloc_resp.header);
+                scheduleOwnerTick();
+                ++owner.stats.o3.xtmRetries;
+                ++owner.stats.o3.commitStallAccept;
+                recordRetry(cmd, stall_reason);
+                return retryLater(stall_reason);
+            }
+            if (alloc_resp.status != LpuStatus::Accept) {
+                scheduleOwnerTick();
+                eraseRobKey(cmd.tid, cmd.seqNum);
+                return syncFault(cmd, "XTM talloc TAddrTable accept failed");
+            }
+
+            owner.processTick();
+            ++owner.stats.o3.xtmAccepted;
+            DPRINTF(LpuO3,
+                    "XTM talloc accepted taddr %#x [tid:%u] [sn:%llu]\n",
+                    alloc_resp.taddr.bits, cmd.tid, cmd.seqNum);
+            auto response = completed(alloc_resp.taddr.bits, true);
             recordAccepted(cmd, response);
             return response;
         }
 
       case XtmOpcode::TfenceDesc:
-        ++owner.stats.o3.xtmAccepted;
-        DPRINTF(LpuO3,
-                "XTM tfence.desc shell accepted "
-                "[tid:%u] [sn:%llu]\n",
-                cmd.tid, cmd.seqNum);
         {
+            TensorFrontEndFenceReq fence_req;
+            fence_req.header = bridgeHeader(cmd, "TensorFrontEnd");
+            fence_req.robKey = RobKey{cmd.tid, cmd.seqNum};
+            auto tfe_resp = owner.tensorFrontEnd->acceptTfenceDesc(fence_req);
+            if (tfe_resp.status == LpuStatus::Stall) {
+                const auto stall_reason = tfeStallReason(tfe_resp);
+                scheduleOwnerTick();
+                ++owner.stats.o3.xtmRetries;
+                ++owner.stats.o3.commitStallAccept;
+                recordRetry(cmd, stall_reason);
+                return retryLater(stall_reason);
+            }
+            if (tfe_resp.status != LpuStatus::Accept) {
+                scheduleOwnerTick();
+                eraseRobKey(cmd.tid, cmd.seqNum);
+                return syncFault(
+                    cmd, "XTM tfence.desc TensorFrontEnd accept failed");
+            }
+            ++owner.stats.o3.xtmAccepted;
+            DPRINTF(LpuO3,
+                    "XTM tfence.desc accepted by TensorFrontEnd "
+                    "[tid:%u] [sn:%llu]\n",
+                    cmd.tid, cmd.seqNum);
             auto response = completed();
             recordAccepted(cmd, response);
             return response;
@@ -1693,13 +1753,45 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
       case XtmOpcode::TmmaLaunch:
       case XtmOpcode::Tld:
       case XtmOpcode::Tst:
-      case XtmOpcode::Tfree:
         DPRINTF(LpuO3,
                 "XTM PR1 scaffold rejects unsupported op [tid:%u] [sn:%llu]\n",
                 cmd.tid, cmd.seqNum);
         eraseRobKey(cmd.tid, cmd.seqNum);
         return syncFault(
             cmd, "XTM PR1 scaffold requires downstream PR2+ LPU modules");
+
+      case XtmOpcode::Tfree:
+        {
+            TAddrFreeReq req;
+            req.header = bridgeHeader(cmd, "TAddrTable");
+            req.taddr = TAddr{static_cast<uint32_t>(cmd.rs1)};
+            req.rs2 = cmd.rs2;
+            auto free_resp = owner.taddrTable->tryFreeAtRobHead(req);
+
+            if (free_resp.status == LpuStatus::Stall) {
+                const auto stall_reason = taddrStallReason(free_resp.header);
+                scheduleOwnerTick();
+                ++owner.stats.o3.xtmRetries;
+                ++owner.stats.o3.commitStallAccept;
+                recordRetry(cmd, stall_reason);
+                return retryLater(stall_reason);
+            }
+            if (free_resp.status != LpuStatus::Accept) {
+                scheduleOwnerTick();
+                eraseRobKey(cmd.tid, cmd.seqNum);
+                return syncFault(cmd, "XTM tfree TAddrTable accept failed");
+            }
+
+            owner.processTick();
+            ++owner.stats.o3.xtmAccepted;
+            DPRINTF(LpuO3,
+                    "XTM tfree accepted taddr %#llx [tid:%u] [sn:%llu]\n",
+                    static_cast<unsigned long long>(cmd.rs1),
+                    cmd.tid, cmd.seqNum);
+            auto response = completed();
+            recordAccepted(cmd, response);
+            return response;
+        }
     }
 
     eraseRobKey(cmd.tid, cmd.seqNum);

@@ -36,12 +36,24 @@ static volatile uint64_t youngerSquashGateDenominator = 97;
 #define PR2_HARNESS_GUEST_VISIBILITY_BLOCKED_TOKEN 0x5052320000000019ULL
 #define PR2_HARNESS_GUEST_VISIBILITY_RELEASE_DONE_OK 0x505232000000001aULL
 #define PR2_HARNESS_FOREIGN_RELEASE_OWNER_REJECTED 0x505232000000001bULL
+#define PR2_HARNESS_RETURN_LAST_DESCRIPTOR_DIGEST 0x505232000000001cULL
+
+#define LPU_SMEM_BASE 0x40000000ULL
+#define LPU_TCP_DESC_ADDR LPU_SMEM_BASE
+#define LPU_TCP_DATA_ADDR (LPU_SMEM_BASE + 0x1000ULL)
+#define TCP_DESC_HEADER ((32ULL << 16) | (1ULL << 8) | 0x02ULL)
 
 #define XTM_TQUERY_STATE_MASK 0x3ULL
 #define XTM_TQUERY_ERRCODE_SHIFT 8
 #define XTM_TQUERY_ERRCODE_MASK 0xffULL
 #define XTM_TQUERY_DONE_ERR 2ULL
 #define PR2_ERRCODE_ASYNC_RUNTIME_FAULT 8ULL
+#define TADDR_KIND_MASK 0xc0000000ULL
+#define TADDR_KIND_V12 0x40000000ULL
+#define TADDR_SLOT_MASK 0x00000fffULL
+#define TADDR_EPOCH_MASK 0x00fff000ULL
+#define TADDR_DATA_REQUEST_LOG2_32B 0ULL
+#define TADDR_ACC_REQUEST_LOG2_64B ((1ULL << 4) | 1ULL)
 
 static uint64_t
 tqueryState(uint64_t status)
@@ -60,6 +72,52 @@ static void
 emitMsg(const char *msg)
 {
     (void)write(1, msg, strlen(msg));
+}
+
+static inline uint64_t xtmTcp(uint64_t descriptor);
+static inline void xtmTfenceDesc(void);
+
+static uint64_t
+descriptorDigest(const volatile uint8_t *bytes, uint64_t size)
+{
+    uint64_t hash = 1469598103934665603ULL;
+    for (uint64_t i = 0; i < size; ++i) {
+        hash ^= bytes[i];
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+static void
+writeTcpDesc(uint32_t elem_count, uint32_t marker)
+{
+    volatile uint32_t *desc = (volatile uint32_t *)LPU_TCP_DESC_ADDR;
+
+    desc[0] = (uint32_t)TCP_DESC_HEADER;
+    desc[1] = 0;
+    desc[2] = (uint32_t)(LPU_TCP_DATA_ADDR - LPU_SMEM_BASE);
+    desc[3] = 0;
+    desc[4] = 0;
+    desc[5] = elem_count | (1U << 16);
+    desc[6] = 0;
+    desc[7] = 1;
+
+    volatile uint32_t *data = (volatile uint32_t *)LPU_TCP_DATA_ADDR;
+    data[0] = marker;
+}
+
+static uint64_t
+validTcpDesc(void)
+{
+    writeTcpDesc(16, 0x10203040U);
+    xtmTfenceDesc();
+    return LPU_TCP_DESC_ADDR;
+}
+
+static uint64_t
+xtmTcpValid(void)
+{
+    return xtmTcp(validTcpDesc());
 }
 
 static inline uint64_t
@@ -168,7 +226,7 @@ runDependentTalloc(void)
     uint64_t token = xtmTalloc(1);
     uint64_t folded = token + 7;
 
-    if (token != 0 || folded != 7) {
+    if (token == 0 || folded != token + 7) {
         return 3;
     }
 
@@ -249,7 +307,7 @@ runAcceptedLaunchYoungerSquash(void)
 {
     volatile uint64_t gate =
         youngerSquashGateNumerator / youngerSquashGateDenominator;
-    uint64_t token = xtmTcp(0);
+    uint64_t token = xtmTcpValid();
 
     if (token == 0) {
         return 13;
@@ -292,7 +350,7 @@ runAcceptedTallocYoungerSquash(void)
         youngerSquashGateNumerator / youngerSquashGateDenominator;
     uint64_t token = xtmTalloc(1);
 
-    if (token != 0) {
+    if (token == 0) {
         return 11;
     }
     if (!gate) {
@@ -318,7 +376,7 @@ runReservedSyncFault(void)
 static int
 runRetryTwait(void)
 {
-    uint64_t token = xtmTcp(0);
+    uint64_t token = xtmTcpValid();
     if (token == 0) {
         return 15;
     }
@@ -331,7 +389,7 @@ runRetryTwait(void)
 static int
 runQueryBusy(void)
 {
-    uint64_t token = xtmTcp(0);
+    uint64_t token = xtmTcpValid();
     uint64_t state = xtmTquery(token);
 
     if (token == 0 || state != 0) {
@@ -354,7 +412,7 @@ static int
 runReserveAbortSameTick(void)
 {
     uint64_t provisional = xtmTcp(PR2_HARNESS_RESERVE_ABORT);
-    uint64_t token = xtmTcp(0);
+    uint64_t token = xtmTcpValid();
     uint64_t state = xtmTquery(token);
 
     if (provisional == 0 || token == 0 || token == provisional ||
@@ -380,7 +438,7 @@ runDoneOkObserveRecycle(void)
 {
     uint64_t token = xtmTcp(PR2_HARNESS_DONE_OK);
     uint64_t state = xtmTquery(token);
-    uint64_t next = xtmTcp(0);
+    uint64_t next = xtmTcpValid();
 
     if (token == 0 || state != 1 || next == 0 || next == token) {
         return 19;
@@ -439,7 +497,7 @@ runReleaseGatedReuse(void)
 {
     uint64_t token = xtmTcp(PR2_HARNESS_RELEASE_GATED);
     uint64_t state = xtmTquery(token);
-    uint64_t next = xtmTcp(0);
+    uint64_t next = xtmTcpValid();
 
     if (token == 0 || state != 1 || next == 0 || next == token) {
         return 22;
@@ -507,7 +565,7 @@ runTwaitDoneOkGuest(void)
 {
     uint64_t token = xtmTcp(PR2_HARNESS_DONE_OK);
     xtmTwait(token);
-    uint64_t next = xtmTcp(0);
+    uint64_t next = xtmTcpValid();
 
     if (token == 0 || next == 0 || next == token) {
         return 34;
@@ -612,7 +670,7 @@ runForeignTidRejected(void)
 {
     uint64_t token = xtmTcp(PR2_HARNESS_FOREIGN_TID_REJECTED_TOKEN);
     uint64_t state = xtmTquery(token);
-    uint64_t next = xtmTcp(0);
+    uint64_t next = xtmTcpValid();
 
     if (token == 0 || state != 1 || next == 0 || next == token) {
         return 43;
@@ -662,6 +720,121 @@ runForeignReleaseOwnerRejected(void)
 }
 
 static int
+runPr3DescriptorStoreTfenceLaunch(void)
+{
+    writeTcpDesc(16, 0x33445566U);
+    volatile uint64_t *word = (volatile uint64_t *)LPU_TCP_DESC_ADDR;
+    uint64_t expected = descriptorDigest(
+        (const volatile uint8_t *)LPU_TCP_DESC_ADDR, 32);
+
+    xtmTfenceDesc();
+    uint64_t token = xtmTcp(LPU_TCP_DESC_ADDR);
+    uint64_t digest = xtmTcp(PR2_HARNESS_RETURN_LAST_DESCRIPTOR_DIGEST);
+    uint64_t readback = word[0];
+
+    if (token == 0 || digest != expected ||
+        (readback & 0x00ffffffULL) != TCP_DESC_HEADER) {
+        return 44;
+    }
+
+    emitMsg("descriptor-store-tfence-launch-ok\n");
+    return 0;
+}
+
+static int
+runPr3DescriptorSnapshotFreeze(void)
+{
+    writeTcpDesc(16, 0x11112222U);
+    uint64_t expected = descriptorDigest(
+        (const volatile uint8_t *)LPU_TCP_DESC_ADDR, 32);
+
+    xtmTfenceDesc();
+    uint64_t token = xtmTcp(LPU_TCP_DESC_ADDR);
+    writeTcpDesc(24, 0x33334444U);
+    uint64_t digest = xtmTcp(PR2_HARNESS_RETURN_LAST_DESCRIPTOR_DIGEST);
+
+    if (token == 0 || digest != expected) {
+        return 45;
+    }
+
+    emitMsg("descriptor-snapshot-freeze-ok\n");
+    return 0;
+}
+
+static int
+runPr3InvalidDescriptorFault(void)
+{
+    writeTcpDesc(0, 0x55667788U);
+    xtmTfenceDesc();
+    (void)xtmTcp(LPU_TCP_DESC_ADDR);
+    emitMsg("invalid-descriptor-unreachable\n");
+    return 46;
+}
+
+static int
+runPr4TallocTfreeReuse(void)
+{
+    uint64_t first = xtmTalloc(TADDR_DATA_REQUEST_LOG2_32B);
+    xtmTfree(first);
+    uint64_t second = xtmTalloc(TADDR_DATA_REQUEST_LOG2_32B);
+    xtmTfree(second);
+
+    if (first == 0 || second == 0 ||
+        (first & TADDR_KIND_MASK) != TADDR_KIND_V12 ||
+        (second & TADDR_KIND_MASK) != TADDR_KIND_V12 ||
+        (first & TADDR_SLOT_MASK) == 0 ||
+        (second & TADDR_SLOT_MASK) == 0 ||
+        (first & TADDR_EPOCH_MASK) == 0 ||
+        (second & TADDR_EPOCH_MASK) == 0) {
+        return 47;
+    }
+
+    emitMsg("taddr-alloc-free-reuse-ok\n");
+    return 0;
+}
+
+static int
+runPr4TallocClassPlacement(void)
+{
+    uint64_t data = xtmTalloc(TADDR_DATA_REQUEST_LOG2_32B);
+    uint64_t acc = xtmTalloc(TADDR_ACC_REQUEST_LOG2_64B);
+
+    if (data == 0 || acc == 0 ||
+        (data & TADDR_KIND_MASK) != TADDR_KIND_V12 ||
+        (acc & TADDR_KIND_MASK) != TADDR_KIND_V12 ||
+        ((data >> 24) & 0x3ULL) != 0 ||
+        ((acc >> 24) & 0x3ULL) != 1) {
+        return 48;
+    }
+
+    xtmTfree(data);
+    xtmTfree(acc);
+    emitMsg("taddr-class-placement-ok\n");
+    return 0;
+}
+
+static int
+runPr4StaleTfreeFault(void)
+{
+    uint64_t taddr = xtmTalloc(TADDR_DATA_REQUEST_LOG2_32B);
+    if (taddr == 0) {
+        return 49;
+    }
+    xtmTfree(taddr);
+    xtmTfree(taddr);
+    emitMsg("stale-tfree-unreachable\n");
+    return 50;
+}
+
+static int
+runPr4MalformedTallocFault(void)
+{
+    (void)xtmTalloc(1ULL << 16);
+    emitMsg("malformed-talloc-unreachable\n");
+    return 51;
+}
+
+static int
 runCheckpointLiveTokenResume(void)
 {
     uint64_t token = xtmTcp(PR2_HARNESS_DONE_OK);
@@ -672,7 +845,7 @@ runCheckpointLiveTokenResume(void)
     emitMsg("checkpoint-live-token-before\n");
     m5_checkpoint(0, 0);
     xtmTwait(token);
-    uint64_t next = xtmTcp(0);
+    uint64_t next = xtmTcpValid();
 
     if (next == 0 || next == token) {
         return 39;
@@ -827,6 +1000,27 @@ main(int argc, char **argv)
     }
     if (strcmp(mode, "foreign-release-owner-rejected") == 0) {
         return runForeignReleaseOwnerRejected();
+    }
+    if (strcmp(mode, "pr3-descriptor-store-tfence-launch") == 0) {
+        return runPr3DescriptorStoreTfenceLaunch();
+    }
+    if (strcmp(mode, "pr3-descriptor-snapshot-freeze") == 0) {
+        return runPr3DescriptorSnapshotFreeze();
+    }
+    if (strcmp(mode, "pr3-invalid-descriptor") == 0) {
+        return runPr3InvalidDescriptorFault();
+    }
+    if (strcmp(mode, "pr4-taddr-alloc-free-reuse") == 0) {
+        return runPr4TallocTfreeReuse();
+    }
+    if (strcmp(mode, "pr4-taddr-class-placement") == 0) {
+        return runPr4TallocClassPlacement();
+    }
+    if (strcmp(mode, "pr4-stale-tfree") == 0) {
+        return runPr4StaleTfreeFault();
+    }
+    if (strcmp(mode, "pr4-malformed-talloc") == 0) {
+        return runPr4MalformedTallocFault();
     }
     if (strcmp(mode, "checkpoint-live-token-resume") == 0) {
         return runCheckpointLiveTokenResume();

@@ -2,14 +2,18 @@
 #define __LPU_FRONTEND_TENSOR_FRONTEND_HH__
 
 #include <deque>
+#include <unordered_map>
 #include <string>
 
 #include "lpu/common/LpuTypes.hh"
+#include "lpu/frontend/DescriptorBuffer.hh"
 #include "lpu/state/completion_table.hh"
 #include "sim/serialize.hh"
 
 namespace gem5::lpu
 {
+
+class SmemSubsystem;
 
 struct TensorFrontEndTcpReq
 {
@@ -43,16 +47,25 @@ struct TensorFrontEndAcceptResp
     DebugId debugId;
 };
 
+struct TensorFrontEndFenceReq
+{
+    LpuReqHeader header;
+    RobKey robKey;
+};
+
 class TensorFrontEnd
 {
   public:
     TensorFrontEnd(
         const std::string &name, CompletionTable &completion_table,
-        uint64_t tcp_queue_entries);
+        SmemSubsystem &smem_subsystem, uint64_t tcp_queue_entries);
 
     TensorFrontEndAcceptResp acceptTcp(const TensorFrontEndTcpReq &req);
+    TensorFrontEndAcceptResp acceptTfenceDesc(
+        const TensorFrontEndFenceReq &req);
     TensorFrontEndAcceptResp finalizePublishedTcp(
         const TensorFrontEndTcpReq &req, Token published_token);
+    uint64_t lastAcceptedDescriptorDigest() const;
     bool hasSerializableState() const;
     void serialize(CheckpointOut &cp) const;
     void unserialize(CheckpointIn &cp);
@@ -82,6 +95,7 @@ class TensorFrontEnd
         RobKey robKey;
         CompletionReservation completion;
         TcpQueueReservation tcpQueue;
+        DescriptorSnapshot descriptorSnapshot;
 
         bool downstreamReservationsCommitted() const
         {
@@ -92,7 +106,8 @@ class TensorFrontEnd
 
     TfeAcceptId acceptIdFor(const RobKey &rob_key) const;
     CompletionReserveReq makeReserveReq(
-        const TensorFrontEndTcpReq &req, TfeAcceptId accept_id) const;
+        const TensorFrontEndTcpReq &req, TfeAcceptId accept_id,
+        const DescriptorSnapshot &snapshot) const;
     CompletionCommitAcceptReq makeCommitReq(
         const TensorFrontEndTcpReq &req,
         const TfeAcceptBundle &bundle) const;
@@ -109,17 +124,38 @@ class TensorFrontEnd
     void abortTcpQueueReservation(
         TcpQueueReservation &reservation,
         TfeReservationAbortReason reason);
+    LpuStatus makeTcpDescriptorSnapshot(
+        const TensorFrontEndTcpReq &req, DescriptorSnapshot &snapshot,
+        LpuErrorCode &error);
+    bool parseTcpDescriptor(
+        const std::vector<uint8_t> &bytes, ParsedTensorDescriptor &parsed,
+        LpuErrorCode &error) const;
+    uint64_t currentDescriptorEpoch(ContextID context_id) const;
     TensorFrontEndAcceptResp reject(
         const TensorFrontEndTcpReq &req, LpuErrorCode error) const;
+    TensorFrontEndAcceptResp rejectFence(
+        const TensorFrontEndFenceReq &req, LpuErrorCode error) const;
     TensorFrontEndAcceptResp stall(
         const TensorFrontEndTcpReq &req, Tick retry_after,
+        LpuBackpressureClass backpressure) const;
+    TensorFrontEndAcceptResp stallFence(
+        const TensorFrontEndFenceReq &req, Tick retry_after,
         LpuBackpressureClass backpressure) const;
     TfeAcceptBundle *findPendingTcpBundle(const RobKey &rob_key);
 
     std::string frontendName;
     CompletionTable &completionTable;
+    SmemSubsystem &smem;
+    DescriptorBuffer descriptorBuffer;
+    std::unordered_map<ContextID, uint64_t> descriptorEpochs;
     std::deque<uint16_t> freeTcpQueueSlots;
     std::deque<TfeAcceptBundle> pendingTcpPublishes;
+    uint64_t acceptedUopSeq = 0;
+    uint64_t lastDescriptorDigest = 0;
+    uint64_t descriptorFetches = 0;
+    uint64_t descriptorBufferHits = 0;
+    uint64_t descriptorBufferFills = 0;
+    uint64_t tfenceDescAccepts = 0;
 };
 
 } // namespace gem5::lpu

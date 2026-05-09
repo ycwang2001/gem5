@@ -3,3 +3,4 @@
 Import('*')
 
 Source('TensorFrontEnd.cc')
+Source('DescriptorBuffer.cc')
