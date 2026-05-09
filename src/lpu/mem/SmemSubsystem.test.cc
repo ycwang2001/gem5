@@ -1,7 +1,9 @@
 #include <gtest/gtest.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <fstream>
+#include <type_traits>
 
 #include "base/statistics.hh"
 #include "base/gtest/serialization_fixture.hh"
@@ -124,6 +126,31 @@ TEST_F(SmemSubsystemTest, ProfileGeometry2Bg)
     EXPECT_EQ(resp.projection.homeBankGroupId, 1);
     EXPECT_EQ(resp.projection.touchedBankGroupMask, 0x2);
     EXPECT_TRUE(resp.projection.singleBankGroup);
+}
+
+TEST_F(SmemSubsystemTest, SramReqFieldAudit)
+{
+    static_assert(std::is_standard_layout_v<SramPortReq>);
+
+    EXPECT_EQ(offsetof(SramPortReq, header), 0);
+    EXPECT_EQ(offsetof(SramPortReq, op),
+              offsetof(SramPortReq, header) + sizeof(LpuReqHeader));
+    EXPECT_GT(offsetof(SramPortReq, addr), offsetof(SramPortReq, op));
+    EXPECT_GT(offsetof(SramPortReq, bytes), offsetof(SramPortReq, addr));
+    EXPECT_GT(offsetof(SramPortReq, layoutRow), offsetof(SramPortReq, bytes));
+    EXPECT_GT(offsetof(SramPortReq, writeData),
+              offsetof(SramPortReq, layoutRow));
+    EXPECT_GT(offsetof(SramPortReq, clientId),
+              offsetof(SramPortReq, writeData));
+    EXPECT_GT(offsetof(SramPortReq, debugId),
+              offsetof(SramPortReq, clientId));
+
+    const std::size_t end_of_allowed_fields =
+        offsetof(SramPortReq, debugId) + sizeof(DebugId);
+    const std::size_t aligned_end =
+        ((end_of_allowed_fields + alignof(SramPortReq) - 1) /
+         alignof(SramPortReq)) * alignof(SramPortReq);
+    EXPECT_EQ(sizeof(SramPortReq), aligned_end);
 }
 
 TEST_F(SmemSubsystemTest, LinearProjectionReadWrite)

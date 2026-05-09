@@ -2012,6 +2012,7 @@ def validate_pr5_smem_subsystem(repo_root: Path, failures) -> None:
         text = read_text(smem_test)
         for marker in (
             "ProfileGeometry2Bg",
+            "SramReqFieldAudit",
             "LinearProjectionReadWrite",
             "LayoutInvalidRejectNoFifo",
             "BoundsRejectNoFifo",
