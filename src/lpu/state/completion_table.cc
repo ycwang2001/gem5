@@ -231,6 +231,7 @@ CompletionTable::makeReservation(
     reservation.resourceMask = slot.resourceMask;
     reservation.visibilityReleaseMask = slot.visibilityReleaseMask;
     reservation.reuseReleaseMask = slot.reuseReleaseMask;
+    reservation.releaseRecords = slot.releaseRecords;
     reservation.rangeDigest = slot.rangeDigest;
     reservation.state = TfeReservationState::Reserved;
     reservation.debugId = slot.debugId;
@@ -246,9 +247,10 @@ CompletionTable::reserveRequestMatchesSlot(
         slot.robKey == req.robKey &&
         slot.engine == req.engine &&
         slot.flags == req.tokenFlags &&
-        slot.resourceMask == req.resourceMask &&
+        slot.resourceMask == initialResourceMask(req) &&
         slot.visibilityReleaseMask == initialVisibilityReleaseMask(req) &&
         slot.reuseReleaseMask == initialReuseReleaseMask(req) &&
+        releaseRecordsMatch(slot.releaseRecords, initialReleaseRecords(req)) &&
         slot.rangeDigest == req.rangeDigest;
 }
 
@@ -264,6 +266,7 @@ CompletionTable::reservationMatches(
         slot.resourceMask == reservation.resourceMask &&
         slot.visibilityReleaseMask == reservation.visibilityReleaseMask &&
         slot.reuseReleaseMask == reservation.reuseReleaseMask &&
+        releaseRecordsMatch(slot.releaseRecords, reservation.releaseRecords) &&
         slot.rangeDigest == reservation.rangeDigest &&
         reservation.provisionalToken.bits ==
             makeToken(slot.engine, reservation.slot, slot.epoch,
@@ -346,10 +349,11 @@ CompletionTable::applyReserveIntent(
     slot.acceptId = intent.req.acceptId;
     slot.robKey = intent.req.robKey;
     slot.contextId = intent.req.header.contextId;
-    slot.resourceMask = intent.req.resourceMask;
+    slot.resourceMask = initialResourceMask(intent.req);
     slot.visibilityReleaseMask =
         initialVisibilityReleaseMask(intent.req);
     slot.reuseReleaseMask = initialReuseReleaseMask(intent.req);
+    slot.releaseRecords = initialReleaseRecords(intent.req);
     slot.rangeDigest = intent.req.rangeDigest;
     slot.debugId = intent.req.header.debugId;
     slot.debugId.tokenBits = intent.reservation.provisionalToken.bits;
@@ -472,10 +476,15 @@ CompletionTable::applyUpdateIntent(
         const uint64_t visibility_mask =
             visibilityReleaseMaskForReq(intent.req);
         const uint64_t reuse_mask = reuseReleaseMaskForReq(intent.req);
-        slot->visibilityReleaseMask &= ~visibility_mask;
-        slot->reuseReleaseMask &= ~reuse_mask;
-        slot->resourceMask =
-            slot->visibilityReleaseMask | slot->reuseReleaseMask;
+        const std::string owner_module =
+            releaseOwnerModule(intent.req.header);
+        clearReleaseRecords(
+            slot->releaseRecords, owner_module, ReleaseGateClass::Visibility,
+            visibility_mask);
+        clearReleaseRecords(
+            slot->releaseRecords, owner_module, ReleaseGateClass::Reuse,
+            reuse_mask);
+        refreshReleaseMaskCaches(*slot);
         break;
         }
     }
@@ -596,16 +605,52 @@ uint64_t
 CompletionTable::initialVisibilityReleaseMask(
     const CompletionReserveReq &req) const
 {
-    return req.visibilityReleaseMask;
+    return releaseMaskForGate(
+        initialReleaseRecords(req), ReleaseGateClass::Visibility);
 }
 
 uint64_t
 CompletionTable::initialReuseReleaseMask(const CompletionReserveReq &req) const
 {
-    if (req.reuseReleaseMask != 0 || req.visibilityReleaseMask != 0) {
-        return req.reuseReleaseMask;
+    return releaseMaskForGate(
+        initialReleaseRecords(req), ReleaseGateClass::Reuse);
+}
+
+uint64_t
+CompletionTable::initialResourceMask(const CompletionReserveReq &req) const
+{
+    return aggregateReleaseMask(initialReleaseRecords(req));
+}
+
+std::vector<ResourceReleaseRecord>
+CompletionTable::initialReleaseRecords(const CompletionReserveReq &req) const
+{
+    std::vector<ResourceReleaseRecord> records;
+    const std::string owner_module = releaseOwnerModule(req.header);
+    if (req.visibilityReleaseMask != 0) {
+        records.push_back(ResourceReleaseRecord{
+            owner_module, req.visibilityReleaseMask,
+            ReleaseGateClass::Visibility});
     }
-    return req.resourceMask;
+    if (req.reuseReleaseMask != 0 || req.visibilityReleaseMask != 0) {
+        if (req.reuseReleaseMask != 0) {
+            records.push_back(ResourceReleaseRecord{
+                owner_module, req.reuseReleaseMask, ReleaseGateClass::Reuse});
+        }
+        return records;
+    }
+    if (req.resourceMask != 0) {
+        records.push_back(ResourceReleaseRecord{
+            owner_module, req.resourceMask, ReleaseGateClass::Reuse});
+    }
+    return records;
+}
+
+std::string
+CompletionTable::releaseOwnerModule(const LpuReqHeader &header) const
+{
+    return header.sourceModule != nullptr ? header.sourceModule :
+        "UnknownReleaseOwner";
 }
 
 bool
@@ -635,6 +680,114 @@ CompletionTable::reuseReleaseMaskForReq(const CompletionUpdateReq &req) const
         return req.reuseReleaseMask;
     }
     return req.releaseMask;
+}
+
+uint64_t
+CompletionTable::releaseMaskForGate(
+    const std::vector<ResourceReleaseRecord> &records,
+    ReleaseGateClass gate_class) const
+{
+    uint64_t mask = 0;
+    for (const auto &record : records) {
+        if (record.gateClass == gate_class) {
+            mask |= record.releaseMask;
+        }
+    }
+    return mask;
+}
+
+uint64_t
+CompletionTable::aggregateReleaseMask(
+    const std::vector<ResourceReleaseRecord> &records) const
+{
+    uint64_t mask = 0;
+    for (const auto &record : records) {
+        mask |= record.releaseMask;
+    }
+    return mask;
+}
+
+void
+CompletionTable::refreshReleaseMaskCaches(CompletionSlot &slot) const
+{
+    slot.visibilityReleaseMask =
+        releaseMaskForGate(slot.releaseRecords, ReleaseGateClass::Visibility);
+    slot.reuseReleaseMask =
+        releaseMaskForGate(slot.releaseRecords, ReleaseGateClass::Reuse);
+    slot.resourceMask = aggregateReleaseMask(slot.releaseRecords);
+}
+
+void
+CompletionTable::refreshReleaseMaskCaches(
+    CompletionReservation &reservation) const
+{
+    reservation.visibilityReleaseMask = releaseMaskForGate(
+        reservation.releaseRecords, ReleaseGateClass::Visibility);
+    reservation.reuseReleaseMask = releaseMaskForGate(
+        reservation.releaseRecords, ReleaseGateClass::Reuse);
+    reservation.resourceMask = aggregateReleaseMask(reservation.releaseRecords);
+}
+
+bool
+CompletionTable::releaseRecordsMatch(
+    const std::vector<ResourceReleaseRecord> &lhs,
+    const std::vector<ResourceReleaseRecord> &rhs) const
+{
+    if (lhs.size() != rhs.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < lhs.size(); ++i) {
+        if (lhs[i].ownerModule != rhs[i].ownerModule ||
+            lhs[i].releaseMask != rhs[i].releaseMask ||
+            lhs[i].gateClass != rhs[i].gateClass) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool
+CompletionTable::releaseRecordsCover(
+    const std::vector<ResourceReleaseRecord> &records,
+    const std::string &owner_module, ReleaseGateClass gate_class,
+    uint64_t mask) const
+{
+    uint64_t covered = 0;
+    for (const auto &record : records) {
+        if (record.ownerModule == owner_module &&
+            record.gateClass == gate_class) {
+            covered |= record.releaseMask;
+        }
+    }
+    return (mask & ~covered) == 0;
+}
+
+void
+CompletionTable::clearReleaseRecords(
+    std::vector<ResourceReleaseRecord> &records,
+    const std::string &owner_module, ReleaseGateClass gate_class,
+    uint64_t mask) const
+{
+    for (auto &record : records) {
+        if (record.ownerModule == owner_module &&
+            record.gateClass == gate_class) {
+            record.releaseMask &= ~mask;
+        }
+    }
+    records.erase(
+        std::remove_if(
+            records.begin(), records.end(),
+            [](const ResourceReleaseRecord &record) {
+                return record.releaseMask == 0;
+            }),
+        records.end());
+}
+
+bool
+CompletionTable::validReleaseGateClass(ReleaseGateClass gate_class) const
+{
+    return gate_class == ReleaseGateClass::Visibility ||
+        gate_class == ReleaseGateClass::Reuse;
 }
 
 void
@@ -708,7 +861,8 @@ CompletionTable::reserveAccept(const CompletionReserveReq &req)
     intent.reservation.epoch = state.slots[slot_index].epoch;
     intent.reservation.acceptId = req.acceptId;
     intent.reservation.engine = req.engine;
-    intent.reservation.resourceMask = req.resourceMask;
+    intent.reservation.releaseRecords = initialReleaseRecords(req);
+    intent.reservation.resourceMask = initialResourceMask(req);
     intent.reservation.visibilityReleaseMask =
         initialVisibilityReleaseMask(req);
     intent.reservation.reuseReleaseMask = initialReuseReleaseMask(req);
@@ -851,9 +1005,14 @@ CompletionTable::canApplyUpdate(
         {
         const uint64_t visibility_mask = visibilityReleaseMaskForReq(req);
         const uint64_t reuse_mask = reuseReleaseMaskForReq(req);
+        const std::string owner_module = releaseOwnerModule(req.header);
         return (visibility_mask != 0 || reuse_mask != 0) &&
-            (visibility_mask & ~slot.visibilityReleaseMask) == 0 &&
-            (reuse_mask & ~slot.reuseReleaseMask) == 0;
+            releaseRecordsCover(
+                slot.releaseRecords, owner_module,
+                ReleaseGateClass::Visibility, visibility_mask) &&
+            releaseRecordsCover(
+                slot.releaseRecords, owner_module,
+                ReleaseGateClass::Reuse, reuse_mask);
         }
     }
     return false;
@@ -1180,6 +1339,10 @@ CompletionTable::serialize(CheckpointOut &cp) const
     std::vector<uint64_t> slotResourceMask;
     std::vector<uint64_t> slotVisibilityReleaseMask;
     std::vector<uint64_t> slotReuseReleaseMask;
+    std::vector<uint64_t> slotReleaseRecordCount;
+    std::vector<std::string> releaseRecordOwner;
+    std::vector<uint64_t> releaseRecordMask;
+    std::vector<uint64_t> releaseRecordGate;
     std::vector<uint64_t> slotRangeDigest;
     std::vector<uint64_t> slotAllocateTick;
     std::vector<uint64_t> slotExecDoneTick;
@@ -1206,6 +1369,13 @@ CompletionTable::serialize(CheckpointOut &cp) const
         slotResourceMask.push_back(slot.resourceMask);
         slotVisibilityReleaseMask.push_back(slot.visibilityReleaseMask);
         slotReuseReleaseMask.push_back(slot.reuseReleaseMask);
+        slotReleaseRecordCount.push_back(slot.releaseRecords.size());
+        for (const auto &record : slot.releaseRecords) {
+            releaseRecordOwner.push_back(record.ownerModule);
+            releaseRecordMask.push_back(record.releaseMask);
+            releaseRecordGate.push_back(
+                static_cast<uint64_t>(record.gateClass));
+        }
         slotRangeDigest.push_back(slot.rangeDigest);
         slotAllocateTick.push_back(slot.allocateTick);
         slotExecDoneTick.push_back(slot.execDoneTick);
@@ -1271,6 +1441,11 @@ CompletionTable::serialize(CheckpointOut &cp) const
                   slotVisibilityReleaseMask);
     arrayParamOut(cp, "completionSlotReuseReleaseMask",
                   slotReuseReleaseMask);
+    arrayParamOut(cp, "completionSlotReleaseRecordCount",
+                  slotReleaseRecordCount);
+    arrayParamOut(cp, "completionReleaseRecordOwner", releaseRecordOwner);
+    arrayParamOut(cp, "completionReleaseRecordMask", releaseRecordMask);
+    arrayParamOut(cp, "completionReleaseRecordGate", releaseRecordGate);
     arrayParamOut(cp, "completionSlotRangeDigest", slotRangeDigest);
     arrayParamOut(cp, "completionSlotAllocateTick", slotAllocateTick);
     arrayParamOut(cp, "completionSlotExecDoneTick", slotExecDoneTick);
@@ -1319,6 +1494,10 @@ CompletionTable::unserialize(CheckpointIn &cp)
     std::vector<uint64_t> slotResourceMask;
     std::vector<uint64_t> slotVisibilityReleaseMask;
     std::vector<uint64_t> slotReuseReleaseMask;
+    std::vector<uint64_t> slotReleaseRecordCount;
+    std::vector<std::string> releaseRecordOwner;
+    std::vector<uint64_t> releaseRecordMask;
+    std::vector<uint64_t> releaseRecordGate;
     std::vector<uint64_t> slotRangeDigest;
     std::vector<uint64_t> slotAllocateTick;
     std::vector<uint64_t> slotExecDoneTick;
@@ -1367,6 +1546,11 @@ CompletionTable::unserialize(CheckpointIn &cp)
     arrayParamIn(cp, "completionSlotVisibilityReleaseMask",
                  slotVisibilityReleaseMask);
     arrayParamIn(cp, "completionSlotReuseReleaseMask", slotReuseReleaseMask);
+    arrayParamIn(cp, "completionSlotReleaseRecordCount",
+                 slotReleaseRecordCount);
+    arrayParamIn(cp, "completionReleaseRecordOwner", releaseRecordOwner);
+    arrayParamIn(cp, "completionReleaseRecordMask", releaseRecordMask);
+    arrayParamIn(cp, "completionReleaseRecordGate", releaseRecordGate);
     arrayParamIn(cp, "completionSlotRangeDigest", slotRangeDigest);
     arrayParamIn(cp, "completionSlotAllocateTick", slotAllocateTick);
     arrayParamIn(cp, "completionSlotExecDoneTick", slotExecDoneTick);
@@ -1407,6 +1591,7 @@ CompletionTable::unserialize(CheckpointIn &cp)
              slotResourceMask.size() != expected ||
              slotVisibilityReleaseMask.size() != expected ||
              slotReuseReleaseMask.size() != expected ||
+             slotReleaseRecordCount.size() != expected ||
              slotRangeDigest.size() != expected ||
              slotAllocateTick.size() != expected ||
              slotExecDoneTick.size() != expected ||
@@ -1415,6 +1600,12 @@ CompletionTable::unserialize(CheckpointIn &cp)
              "%s checkpoint completion slot arrays have inconsistent sizes\n",
              tableName.c_str());
 
+    fatal_if(releaseRecordOwner.size() != releaseRecordMask.size() ||
+             releaseRecordOwner.size() != releaseRecordGate.size(),
+             "%s checkpoint release record arrays have inconsistent sizes\n",
+             tableName.c_str());
+
+    std::size_t release_record_index = 0;
     for (std::size_t i = 0; i < slots.size(); ++i) {
         auto &slot = slots[i];
         slot.state = static_cast<SlotState>(slotState[i]);
@@ -1436,6 +1627,28 @@ CompletionTable::unserialize(CheckpointIn &cp)
         slot.resourceMask = slotResourceMask[i];
         slot.visibilityReleaseMask = slotVisibilityReleaseMask[i];
         slot.reuseReleaseMask = slotReuseReleaseMask[i];
+        slot.releaseRecords.clear();
+        for (uint64_t record = 0; record < slotReleaseRecordCount[i];
+             ++record) {
+            fatal_if(release_record_index >= releaseRecordOwner.size(),
+                     "%s checkpoint release records end inside slot %llu\n",
+                     tableName.c_str(), static_cast<unsigned long long>(i));
+            ResourceReleaseRecord release_record;
+            release_record.ownerModule =
+                releaseRecordOwner[release_record_index];
+            release_record.releaseMask =
+                releaseRecordMask[release_record_index];
+            release_record.gateClass = static_cast<ReleaseGateClass>(
+                releaseRecordGate[release_record_index]);
+            fatal_if(release_record.ownerModule.empty() ||
+                     release_record.releaseMask == 0 ||
+                     !validReleaseGateClass(release_record.gateClass),
+                     "%s checkpoint slot %llu has invalid release record\n",
+                     tableName.c_str(),
+                     static_cast<unsigned long long>(i));
+            slot.releaseRecords.push_back(release_record);
+            ++release_record_index;
+        }
         slot.rangeDigest = slotRangeDigest[i];
         slot.allocateTick = slotAllocateTick[i];
         slot.execDoneTick = slotExecDoneTick[i];
@@ -1446,7 +1659,18 @@ CompletionTable::unserialize(CheckpointIn &cp)
                 slot.engine, static_cast<uint16_t>(i), slot.epoch,
                 slot.flags).bits;
         }
+        fatal_if(slot.resourceMask != aggregateReleaseMask(slot.releaseRecords) ||
+                 slot.visibilityReleaseMask != releaseMaskForGate(
+                     slot.releaseRecords, ReleaseGateClass::Visibility) ||
+                 slot.reuseReleaseMask != releaseMaskForGate(
+                     slot.releaseRecords, ReleaseGateClass::Reuse),
+                 "%s checkpoint slot %llu release records do not match "
+                 "cached masks\n",
+                 tableName.c_str(), static_cast<unsigned long long>(i));
     }
+    fatal_if(release_record_index != releaseRecordOwner.size(),
+             "%s checkpoint has trailing release records\n",
+             tableName.c_str());
 
     fatal_if(slots[0].state != SlotState::Free || slots[0].epoch != 0 ||
              slots[0].valid || slots[0].engine != CompletionEngine::Invalid,
@@ -1471,6 +1695,12 @@ CompletionTable::unserialize(CheckpointIn &cp)
         if (slot.state == SlotState::Free) {
             fatal_if(!seenFree[i],
                      "%s checkpoint free slot %llu is missing from FIFO\n",
+                     tableName.c_str(),
+                     static_cast<unsigned long long>(i));
+            fatal_if(!slot.releaseRecords.empty() || slot.resourceMask != 0 ||
+                     slot.visibilityReleaseMask != 0 ||
+                     slot.reuseReleaseMask != 0,
+                     "%s checkpoint free slot %llu keeps release records\n",
                      tableName.c_str(),
                      static_cast<unsigned long long>(i));
             continue;

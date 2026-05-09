@@ -35,6 +35,7 @@ static volatile uint64_t youngerSquashGateDenominator = 97;
 #define PR2_HARNESS_FOREIGN_TID_REJECTED_TOKEN 0x5052320000000018ULL
 #define PR2_HARNESS_GUEST_VISIBILITY_BLOCKED_TOKEN 0x5052320000000019ULL
 #define PR2_HARNESS_GUEST_VISIBILITY_RELEASE_DONE_OK 0x505232000000001aULL
+#define PR2_HARNESS_FOREIGN_RELEASE_OWNER_REJECTED 0x505232000000001bULL
 
 #define XTM_TQUERY_STATE_MASK 0x3ULL
 #define XTM_TQUERY_ERRCODE_SHIFT 8
@@ -648,6 +649,19 @@ runSplitReleaseLedger(void)
 }
 
 static int
+runForeignReleaseOwnerRejected(void)
+{
+    uint64_t state = xtmTcp(PR2_HARNESS_FOREIGN_RELEASE_OWNER_REJECTED);
+
+    if (state != 1) {
+        return 41;
+    }
+
+    emitMsg("foreign-release-owner-rejected-ok\n");
+    return 0;
+}
+
+static int
 runCheckpointLiveTokenResume(void)
 {
     uint64_t token = xtmTcp(PR2_HARNESS_DONE_OK);
@@ -810,6 +824,9 @@ main(int argc, char **argv)
     }
     if (strcmp(mode, "split-release-ledger") == 0) {
         return runSplitReleaseLedger();
+    }
+    if (strcmp(mode, "foreign-release-owner-rejected") == 0) {
+        return runForeignReleaseOwnerRejected();
     }
     if (strcmp(mode, "checkpoint-live-token-resume") == 0) {
         return runCheckpointLiveTokenResume();

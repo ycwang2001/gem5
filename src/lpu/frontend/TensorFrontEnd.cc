@@ -368,6 +368,10 @@ TensorFrontEnd::serialize(CheckpointOut &cp) const
     std::vector<uint64_t> completionResourceMasks;
     std::vector<uint64_t> completionVisibilityMasks;
     std::vector<uint64_t> completionReuseMasks;
+    std::vector<uint64_t> completionReleaseRecordCounts;
+    std::vector<std::string> completionReleaseRecordOwners;
+    std::vector<uint64_t> completionReleaseRecordMasks;
+    std::vector<uint64_t> completionReleaseRecordGates;
     std::vector<uint64_t> completionRangeDigests;
     std::vector<uint64_t> completionStates;
     std::vector<uint64_t> completionDebugTids;
@@ -399,6 +403,14 @@ TensorFrontEnd::serialize(CheckpointOut &cp) const
         completionVisibilityMasks.push_back(
             bundle.completion.visibilityReleaseMask);
         completionReuseMasks.push_back(bundle.completion.reuseReleaseMask);
+        completionReleaseRecordCounts.push_back(
+            bundle.completion.releaseRecords.size());
+        for (const auto &record : bundle.completion.releaseRecords) {
+            completionReleaseRecordOwners.push_back(record.ownerModule);
+            completionReleaseRecordMasks.push_back(record.releaseMask);
+            completionReleaseRecordGates.push_back(
+                static_cast<uint64_t>(record.gateClass));
+        }
         completionRangeDigests.push_back(bundle.completion.rangeDigest);
         completionStates.push_back(static_cast<uint64_t>(
             bundle.completion.state));
@@ -438,6 +450,14 @@ TensorFrontEnd::serialize(CheckpointOut &cp) const
                   completionVisibilityMasks);
     arrayParamOut(cp, "tfePendingCompletionReuseReleaseMask",
                   completionReuseMasks);
+    arrayParamOut(cp, "tfePendingCompletionReleaseRecordCount",
+                  completionReleaseRecordCounts);
+    arrayParamOut(cp, "tfePendingCompletionReleaseRecordOwner",
+                  completionReleaseRecordOwners);
+    arrayParamOut(cp, "tfePendingCompletionReleaseRecordMask",
+                  completionReleaseRecordMasks);
+    arrayParamOut(cp, "tfePendingCompletionReleaseRecordGate",
+                  completionReleaseRecordGates);
     arrayParamOut(cp, "tfePendingCompletionRangeDigest",
                   completionRangeDigests);
     arrayParamOut(cp, "tfePendingCompletionState", completionStates);
@@ -477,6 +497,10 @@ TensorFrontEnd::unserialize(CheckpointIn &cp)
     std::vector<uint64_t> completionResourceMasks;
     std::vector<uint64_t> completionVisibilityMasks;
     std::vector<uint64_t> completionReuseMasks;
+    std::vector<uint64_t> completionReleaseRecordCounts;
+    std::vector<std::string> completionReleaseRecordOwners;
+    std::vector<uint64_t> completionReleaseRecordMasks;
+    std::vector<uint64_t> completionReleaseRecordGates;
     std::vector<uint64_t> completionRangeDigests;
     std::vector<uint64_t> completionStates;
     std::vector<uint64_t> completionDebugTids;
@@ -511,6 +535,14 @@ TensorFrontEnd::unserialize(CheckpointIn &cp)
                  completionVisibilityMasks);
     arrayParamIn(cp, "tfePendingCompletionReuseReleaseMask",
                  completionReuseMasks);
+    arrayParamIn(cp, "tfePendingCompletionReleaseRecordCount",
+                 completionReleaseRecordCounts);
+    arrayParamIn(cp, "tfePendingCompletionReleaseRecordOwner",
+                 completionReleaseRecordOwners);
+    arrayParamIn(cp, "tfePendingCompletionReleaseRecordMask",
+                 completionReleaseRecordMasks);
+    arrayParamIn(cp, "tfePendingCompletionReleaseRecordGate",
+                 completionReleaseRecordGates);
     arrayParamIn(cp, "tfePendingCompletionRangeDigest",
                  completionRangeDigests);
     arrayParamIn(cp, "tfePendingCompletionState", completionStates);
@@ -545,6 +577,7 @@ TensorFrontEnd::unserialize(CheckpointIn &cp)
              completionResourceMasks.size() != pendingCount ||
              completionVisibilityMasks.size() != pendingCount ||
              completionReuseMasks.size() != pendingCount ||
+             completionReleaseRecordCounts.size() != pendingCount ||
              completionRangeDigests.size() != pendingCount ||
              completionStates.size() != pendingCount ||
              completionDebugTids.size() != pendingCount ||
@@ -564,6 +597,13 @@ TensorFrontEnd::unserialize(CheckpointIn &cp)
              tcpDebugModuleIds.size() != pendingCount,
              "%s checkpoint TFE pending TCP arrays have inconsistent sizes\n",
              frontendName.c_str());
+    fatal_if(completionReleaseRecordOwners.size() !=
+                 completionReleaseRecordMasks.size() ||
+             completionReleaseRecordOwners.size() !=
+                 completionReleaseRecordGates.size(),
+             "%s checkpoint TFE release record arrays have inconsistent "
+             "sizes\n",
+             frontendName.c_str());
 
     freeTcpQueueSlots.clear();
     for (auto slot : freeSlots) {
@@ -571,6 +611,7 @@ TensorFrontEnd::unserialize(CheckpointIn &cp)
     }
 
     pendingTcpPublishes.clear();
+    std::size_t release_record_index = 0;
     for (uint64_t i = 0; i < pendingCount; ++i) {
         TfeAcceptBundle bundle;
         bundle.acceptId = acceptIds[i];
@@ -585,6 +626,49 @@ TensorFrontEnd::unserialize(CheckpointIn &cp)
         bundle.completion.resourceMask = completionResourceMasks[i];
         bundle.completion.visibilityReleaseMask = completionVisibilityMasks[i];
         bundle.completion.reuseReleaseMask = completionReuseMasks[i];
+        bundle.completion.releaseRecords.clear();
+        uint64_t visibility_mask = 0;
+        uint64_t reuse_mask = 0;
+        for (uint64_t record = 0; record < completionReleaseRecordCounts[i];
+             ++record) {
+            fatal_if(release_record_index >=
+                         completionReleaseRecordOwners.size(),
+                     "%s checkpoint TFE release records end inside bundle "
+                     "%llu\n",
+                     frontendName.c_str(),
+                     static_cast<unsigned long long>(i));
+            ResourceReleaseRecord release_record;
+            release_record.ownerModule =
+                completionReleaseRecordOwners[release_record_index];
+            release_record.releaseMask =
+                completionReleaseRecordMasks[release_record_index];
+            release_record.gateClass = static_cast<ReleaseGateClass>(
+                completionReleaseRecordGates[release_record_index]);
+            fatal_if(release_record.ownerModule.empty() ||
+                     release_record.releaseMask == 0 ||
+                     (release_record.gateClass !=
+                          ReleaseGateClass::Visibility &&
+                      release_record.gateClass != ReleaseGateClass::Reuse),
+                     "%s checkpoint TFE bundle %llu has invalid release "
+                     "record\n",
+                     frontendName.c_str(),
+                     static_cast<unsigned long long>(i));
+            if (release_record.gateClass == ReleaseGateClass::Visibility) {
+                visibility_mask |= release_record.releaseMask;
+            } else {
+                reuse_mask |= release_record.releaseMask;
+            }
+            bundle.completion.releaseRecords.push_back(release_record);
+            ++release_record_index;
+        }
+        fatal_if(bundle.completion.resourceMask !=
+                     (visibility_mask | reuse_mask) ||
+                 bundle.completion.visibilityReleaseMask != visibility_mask ||
+                 bundle.completion.reuseReleaseMask != reuse_mask,
+                 "%s checkpoint TFE bundle %llu release records do not "
+                 "match cached masks\n",
+                 frontendName.c_str(),
+                 static_cast<unsigned long long>(i));
         bundle.completion.rangeDigest = completionRangeDigests[i];
         bundle.completion.state =
             static_cast<TfeReservationState>(completionStates[i]);
@@ -620,6 +704,9 @@ TensorFrontEnd::unserialize(CheckpointIn &cp)
                  frontendName.c_str());
         pendingTcpPublishes.push_back(bundle);
     }
+    fatal_if(release_record_index != completionReleaseRecordOwners.size(),
+             "%s checkpoint TFE has trailing release records\n",
+             frontendName.c_str());
 }
 
 } // namespace gem5::lpu

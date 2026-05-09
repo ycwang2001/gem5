@@ -34,6 +34,19 @@ enum class TfeReservationAbortReason : uint8_t
     Drain
 };
 
+enum class ReleaseGateClass : uint8_t
+{
+    Visibility,
+    Reuse
+};
+
+struct ResourceReleaseRecord
+{
+    std::string ownerModule;
+    uint64_t releaseMask = 0;
+    ReleaseGateClass gateClass = ReleaseGateClass::Reuse;
+};
+
 struct CompletionReservation
 {
     TfeAcceptId acceptId = 0;
@@ -44,6 +57,7 @@ struct CompletionReservation
     uint64_t resourceMask = 0;
     uint64_t visibilityReleaseMask = 0;
     uint64_t reuseReleaseMask = 0;
+    std::vector<ResourceReleaseRecord> releaseRecords;
     uint64_t rangeDigest = 0;
     TfeReservationState state = TfeReservationState::None;
     DebugId debugId;
@@ -248,6 +262,7 @@ class CompletionTable : public LpuClockedModule
         uint64_t resourceMask = 0;
         uint64_t visibilityReleaseMask = 0;
         uint64_t reuseReleaseMask = 0;
+        std::vector<ResourceReleaseRecord> releaseRecords;
         uint64_t rangeDigest = 0;
         Tick allocateTick = 0;
         Tick execDoneTick = 0;
@@ -418,9 +433,32 @@ class CompletionTable : public LpuClockedModule
     uint64_t initialVisibilityReleaseMask(
         const CompletionReserveReq &req) const;
     uint64_t initialReuseReleaseMask(const CompletionReserveReq &req) const;
+    uint64_t initialResourceMask(const CompletionReserveReq &req) const;
+    std::vector<ResourceReleaseRecord> initialReleaseRecords(
+        const CompletionReserveReq &req) const;
+    std::string releaseOwnerModule(const LpuReqHeader &header) const;
     uint64_t visibilityReleaseMaskForReq(
         const CompletionUpdateReq &req) const;
     uint64_t reuseReleaseMaskForReq(const CompletionUpdateReq &req) const;
+    uint64_t releaseMaskForGate(
+        const std::vector<ResourceReleaseRecord> &records,
+        ReleaseGateClass gate_class) const;
+    uint64_t aggregateReleaseMask(
+        const std::vector<ResourceReleaseRecord> &records) const;
+    void refreshReleaseMaskCaches(CompletionSlot &slot) const;
+    void refreshReleaseMaskCaches(CompletionReservation &reservation) const;
+    bool releaseRecordsMatch(
+        const std::vector<ResourceReleaseRecord> &lhs,
+        const std::vector<ResourceReleaseRecord> &rhs) const;
+    bool releaseRecordsCover(
+        const std::vector<ResourceReleaseRecord> &records,
+        const std::string &owner_module, ReleaseGateClass gate_class,
+        uint64_t mask) const;
+    void clearReleaseRecords(
+        std::vector<ResourceReleaseRecord> &records,
+        const std::string &owner_module, ReleaseGateClass gate_class,
+        uint64_t mask) const;
+    bool validReleaseGateClass(ReleaseGateClass gate_class) const;
     bool hasVisibilityReleaseBlockers(const CompletionSlot &slot) const;
     bool hasReuseReleaseBlockers(const CompletionSlot &slot) const;
 

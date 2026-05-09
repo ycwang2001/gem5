@@ -506,6 +506,103 @@ LpuO3Bridge::runPr2Harness(
         return response;
     }
 
+    if (mode == Pr2HarnessMode::ForeignReleaseOwnerRejected) {
+        auto release_req = makeReserveReq(cmd, CompletionEngine::Tcp, 0x1);
+        auto reserve_resp = owner.completionTable->reserveAccept(release_req);
+        if (reserve_resp.status != LpuStatus::Accept) {
+            scheduleOwnerTick();
+            return syncFault(
+                cmd, "PR2 foreign-release-owner reserve failed");
+        }
+
+        CompletionCommitAcceptReq commit_req;
+        commit_req.header = bridgeHeader(cmd, "CompletionTable");
+        commit_req.acceptId = release_req.acceptId;
+        commit_req.robKey = release_req.robKey;
+        commit_req.provisionalToken =
+            reserve_resp.reservation.provisionalToken;
+        commit_req.reservation = reserve_resp.reservation;
+        commit_req.downstreamReservationsCommitted = true;
+        commit_req.debugId = reserve_resp.debugId;
+        auto commit = owner.completionTable->commitAccept(commit_req);
+        if (commit.status != LpuStatus::Accept) {
+            scheduleOwnerTick();
+            return syncFault(
+                cmd, "PR2 foreign-release-owner commit failed");
+        }
+        const Token release_token = commit.publishedToken;
+        owner.processTick();
+
+        if (owner.completionTable->tryUpdate(makeUpdateReq(
+                cmd, release_token, CompletionUpdateKind::ExecDone,
+                LpuErrorCode::None, 0)).status != LpuStatus::Accept ||
+            owner.completionTable->tryUpdate(makeUpdateReq(
+                cmd, release_token, CompletionUpdateKind::VisDoneOk,
+                LpuErrorCode::None, 0)).status != LpuStatus::Accept) {
+            scheduleOwnerTick();
+            return syncFault(
+                cmd, "PR2 foreign-release-owner terminal update failed");
+        }
+        owner.processTick();
+
+        CompletionQueryReq query_req;
+        query_req.header = bridgeHeader(cmd, "CompletionTable");
+        query_req.token = release_token;
+        query_req.observeTerminal = true;
+        auto query = owner.completionTable->query(query_req);
+        auto recycle_before_release =
+            owner.completionTable->tryRecycleObserved(release_token);
+        if (query.status != LpuStatus::DoneOk ||
+            !query.observedThisCycle ||
+            recycle_before_release.status != LpuStatus::Stall) {
+            scheduleOwnerTick();
+            return syncFault(
+                cmd, "PR2 foreign-release-owner observe failed");
+        }
+        owner.processTick();
+
+        CompletionUpdateReq foreign_release =
+            makeReleaseUpdateReq(cmd, release_token, 0, 0x1);
+        foreign_release.header.sourceModule = "ForeignReleaseOwner";
+        if (owner.completionTable->tryUpdate(foreign_release).status !=
+            LpuStatus::Reject) {
+            scheduleOwnerTick();
+            return syncFault(
+                cmd, "PR2 foreign-release-owner ack did not reject");
+        }
+        owner.processTick();
+
+        auto recycle_after_foreign =
+            owner.completionTable->tryRecycleObserved(release_token);
+        if (recycle_after_foreign.status != LpuStatus::Stall) {
+            scheduleOwnerTick();
+            return syncFault(
+                cmd, "PR2 foreign-release-owner cleared live slot");
+        }
+        owner.processTick();
+
+        if (owner.completionTable->tryUpdate(makeReleaseUpdateReq(
+                cmd, release_token, 0, 0x1)).status != LpuStatus::Accept) {
+            scheduleOwnerTick();
+            return syncFault(
+                cmd, "PR2 foreign-release-owner valid ack failed");
+        }
+        owner.processTick();
+
+        CompletionQueryReq stale_req = query_req;
+        auto stale = owner.completionTable->query(stale_req);
+        if (stale.status != LpuStatus::Reject) {
+            scheduleOwnerTick();
+            return syncFault(
+                cmd, "PR2 foreign-release-owner stale missing");
+        }
+        owner.processTick();
+        ++owner.stats.o3.xtmAccepted;
+        auto response = completed(1, true);
+        recordAccepted(cmd, response);
+        return response;
+    }
+
     if (mode == Pr2HarnessMode::ForeignTidRejectedToken) {
         CompletionCommitAcceptResp commit_resp;
         auto accept_resp = acceptTcpReservationForPr2Harness(
@@ -1178,6 +1275,7 @@ LpuO3Bridge::runPr2Harness(
       case Pr2HarnessMode::ForeignTidRejectedToken:
       case Pr2HarnessMode::GuestVisibilityBlockedToken:
       case Pr2HarnessMode::GuestVisibilityReleaseDoneOk:
+      case Pr2HarnessMode::ForeignReleaseOwnerRejected:
         break;
     }
 

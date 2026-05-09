@@ -190,6 +190,9 @@ def _assert_pr2_completion_table_source_contract(params) -> None:
         "serializable live restore detection": "hasSerializableLiveState",
         "visibility release ledger": "completionSlotVisibilityReleaseMask",
         "reuse release ledger": "completionSlotReuseReleaseMask",
+        "owner release record": "ResourceReleaseRecord",
+        "release record owner checkpoint": "completionReleaseRecordOwner",
+        "release ack owner match": "releaseRecordsCover",
         "slot context checkpoint": "completionSlotContextId",
     }
     missing = [
@@ -514,6 +517,18 @@ pr2_lifecycle_config(
     "lpu_pr2_split_release_ledger_keeps_reuse_blocked",
     "split-release-ledger",
     r"split-release-ledger-ok",
+    (
+        ("reserveAccepted", "1"),
+        ("tokensCommitted", "1"),
+        ("queryDoneOk", "1"),
+        ("staleTokenRejects", "1"),
+    ),
+)
+
+pr2_lifecycle_config(
+    "lpu_pr2_foreign_release_owner_rejected_without_recycle",
+    "foreign-release-owner-rejected",
+    r"foreign-release-owner-rejected-ok",
     (
         ("reserveAccepted", "1"),
         ("tokensCommitted", "1"),
