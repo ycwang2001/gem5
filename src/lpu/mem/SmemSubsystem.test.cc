@@ -1,10 +1,13 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <fstream>
 
 #include "base/statistics.hh"
+#include "base/gtest/serialization_fixture.hh"
 #include "lpu/mem/SmemSubsystem.hh"
 #include "sim/root.hh"
+#include "sim/serialize.hh"
 
 namespace gem5
 {
@@ -26,27 +29,27 @@ constexpr uint64_t BankWordBytes = 16;
 constexpr uint64_t BanksPerGroup = 16;
 constexpr uint64_t MaxRequestBytes = 256;
 
+SramPortReq
+makeReq(SramOp op, Addr addr, uint16_t bytes, const LayoutRow &layout)
+{
+    SramPortReq req;
+    req.header.sourceModule = "SmemSubsystemTest";
+    req.header.destModule = "SmemSubsystem";
+    req.header.ownership = PayloadOwnership::CopiedBytes;
+    req.op = op;
+    req.addr = addr;
+    req.bytes = bytes;
+    req.layoutRow = layout;
+    req.clientId = SramClientId::BackendUnitTest;
+    return req;
+}
+
 class SmemSubsystemTest : public testing::Test
 {
   protected:
     statistics::Group statsRoot{nullptr};
     SmemSubsystem smem{"smem_subsystem.test", SmemBase, SmemSize,
                        &statsRoot};
-
-    static SramPortReq
-    makeReq(SramOp op, Addr addr, uint16_t bytes, const LayoutRow &layout)
-    {
-        SramPortReq req;
-        req.header.sourceModule = "SmemSubsystemTest";
-        req.header.destModule = "SmemSubsystem";
-        req.header.ownership = PayloadOwnership::CopiedBytes;
-        req.op = op;
-        req.addr = addr;
-        req.bytes = bytes;
-        req.layoutRow = layout;
-        req.clientId = SramClientId::BackendUnitTest;
-        return req;
-    }
 
     SramPortResp
     expectRead(const SramPortReq &req)
@@ -73,6 +76,10 @@ class SmemSubsystemTest : public testing::Test
         smem.commitTick();
         EXPECT_FALSE(smem.hasPendingCommit());
     }
+};
+
+class SmemSubsystemSerializationTest : public SerializationFixture
+{
 };
 
 uint8_t
@@ -241,6 +248,80 @@ TEST_F(SmemSubsystemTest, MultiBankGroupHomeFifoSlow)
         EXPECT_EQ(resp.readData.data[lane],
                   static_cast<uint8_t>((i * 17 + 3) & 0xff));
     }
+}
+
+TEST_F(SmemSubsystemSerializationTest, CheckpointRestoresStableResponseOnce)
+{
+    statistics::Group sourceStatsRoot{nullptr};
+    SmemSubsystem smem{"smem_checkpoint_source", SmemBase, SmemSize,
+                       &sourceStatsRoot};
+    auto write_req = makeReq(SramOp::Write, 64, 32, smemLinearLayoutRow());
+    for (uint16_t i = 0; i < write_req.bytes; ++i) {
+        write_req.writeData.data[64 + i] = static_cast<uint8_t>(0xa0 + i);
+    }
+
+    auto admission = smem.tryAcceptInternal(write_req);
+    EXPECT_EQ(admission.status, LpuStatus::Accept);
+    EXPECT_TRUE(smem.hasPendingCommit());
+    EXPECT_EQ(smem.drain(), DrainState::Draining);
+    smem.commitTick();
+    EXPECT_EQ(smem.drain(), DrainState::Drained);
+
+    auto read_req = makeReq(SramOp::Read, 64, 32, smemLinearLayoutRow());
+    read_req.debugId.tid = 3;
+    read_req.debugId.seqNum = 0x4567;
+    read_req.debugId.tokenBits = 0x89ab;
+    read_req.debugId.descriptorId = 0xcdef;
+    read_req.debugId.moduleId = 0x12;
+
+    admission = smem.tryAcceptInternal(read_req);
+    EXPECT_EQ(admission.status, LpuStatus::Accept);
+    EXPECT_TRUE(smem.respReady(SramClientId::BackendUnitTest));
+    EXPECT_EQ(smem.drain(), DrainState::Drained);
+
+    {
+        std::ofstream cp(getCptPath());
+        Serializable::ScopedCheckpointSection scs(cp, "Smem");
+        smem.serialize(cp);
+    }
+
+    statistics::Group restoredStatsRoot{nullptr};
+    SmemSubsystem restored{"smem_checkpoint_restored", SmemBase, SmemSize,
+                           &restoredStatsRoot};
+    {
+        CheckpointIn cp(getDirName());
+        Serializable::ScopedCheckpointSection scs(cp, "Smem");
+        restored.unserialize(cp);
+    }
+
+    EXPECT_TRUE(restored.respReady(SramClientId::BackendUnitTest));
+    auto resp = restored.takeResp(SramClientId::BackendUnitTest);
+    ASSERT_TRUE(resp.has_value());
+    EXPECT_EQ(resp->status, LpuStatus::DoneOk);
+    EXPECT_EQ(resp->bytes, read_req.bytes);
+    EXPECT_EQ(resp->clientId, SramClientId::BackendUnitTest);
+    EXPECT_EQ(resp->projection.layoutEntry, LayoutRowId::TdmaG2SLinear);
+    EXPECT_EQ(resp->projection.homeBankGroupId, 0);
+    EXPECT_EQ(resp->projection.touchedBankGroupMask, 0x1);
+    EXPECT_TRUE(resp->projection.singleBankGroup);
+    EXPECT_FALSE(resp->projection.peakClean);
+    EXPECT_EQ(resp->debugId.tid, read_req.debugId.tid);
+    EXPECT_EQ(resp->debugId.seqNum, read_req.debugId.seqNum);
+    EXPECT_EQ(resp->debugId.tokenBits, read_req.debugId.tokenBits);
+    EXPECT_EQ(resp->debugId.descriptorId, read_req.debugId.descriptorId);
+    EXPECT_EQ(resp->debugId.moduleId, read_req.debugId.moduleId);
+
+    for (uint16_t i = 0; i < resp->bytes; ++i) {
+        const auto &span_byte = resp->projection.byteMap[i];
+        EXPECT_EQ(span_byte.containerLane, 64 + i);
+        EXPECT_EQ(span_byte.normalizedAddr, 64 + i);
+        EXPECT_EQ(span_byte.bankGroupId, 0);
+        EXPECT_EQ(span_byte.bankInGroup, linearBankInGroup(64 + i));
+        EXPECT_EQ(resp->readData.data[64 + i], static_cast<uint8_t>(0xa0 + i));
+    }
+
+    EXPECT_FALSE(restored.respReady(SramClientId::BackendUnitTest));
+    EXPECT_FALSE(restored.takeResp(SramClientId::BackendUnitTest).has_value());
 }
 
 TEST_F(SmemSubsystemTest, RightRowChunkSwizzledProjection)

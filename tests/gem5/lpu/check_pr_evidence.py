@@ -2017,6 +2017,7 @@ def validate_pr5_smem_subsystem(repo_root: Path, failures) -> None:
             "BoundsRejectNoFifo",
             "SameBankGroupReplay",
             "MultiBankGroupHomeFifoSlow",
+            "CheckpointRestoresStableResponseOnce",
             "RightRowChunkSwizzledProjection",
             "smemPower2Xor16LayoutRow",
             "smemChunkPhase12LayoutRow",
