@@ -2378,6 +2378,147 @@ def validate_pr7_range_scoreboard(repo_root: Path, failures) -> None:
                 )
 
 
+def validate_pr7_tensor_scheduler(repo_root: Path, failures) -> None:
+    required = (
+        "src/lpu/sched/TensorScheduler.hh",
+        "src/lpu/sched/TensorScheduler.cc",
+        "src/lpu/sched/TensorScheduler.test.cc",
+        "src/lpu/sched/SConscript",
+    )
+    for rel_path in required:
+        require_file(repo_root, failures, rel_path)
+
+    sched_sconscript = repo_root / "src" / "lpu" / "sched" / "SConscript"
+    if sched_sconscript.is_file():
+        text = read_text(sched_sconscript)
+        for marker, detail in (
+            ("TensorScheduler.cc", "missing TensorScheduler source registration"),
+            ("GTest('tensor_scheduler.test'", "missing TensorScheduler GTest target"),
+            ("TensorScheduler.test.cc", "missing TensorScheduler GTest source registration"),
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr7-evidence",
+                    "src/lpu/sched/SConscript",
+                    detail,
+                )
+
+    sched_hh = repo_root / "src" / "lpu" / "sched" / "TensorScheduler.hh"
+    if sched_hh.is_file():
+        text = read_text(sched_hh)
+        for marker in (
+            "enum class TensorUopClass",
+            "enum class GrantClass",
+            "enum class SchedulerBlockReason",
+            "struct NormalizedTensorUop",
+            "struct ReplayRecord",
+            "struct SchedulerGrant",
+            "struct SchedulerQueueReserveReq",
+            "struct SchedulerReleaseAfterPublishReq",
+            "struct ReplayEvent",
+            "struct EngineDoneEvent",
+            "class TensorScheduler",
+            "reserveQueue",
+            "commitAccept",
+            "releaseAfterTokenPublish",
+            "abortAccept",
+            "grantsForThisCycle",
+            "reportReplay",
+            "reportEngineDone",
+            "queueDepthByClass",
+            "grantsByClass",
+            "blockedCyclesByReason",
+            "replayByReason",
+            "deadlockWatchdogResets",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr7-evidence",
+                    "src/lpu/sched/TensorScheduler.hh",
+                    f"missing TensorScheduler interface marker {marker}",
+                )
+
+    sched_cc = repo_root / "src" / "lpu" / "sched" / "TensorScheduler.cc"
+    if sched_cc.is_file():
+        text = read_text(sched_cc)
+        for marker in (
+            "TensorScheduler::reserveQueue",
+            "TensorScheduler::commitAccept",
+            "TensorScheduler::releaseAfterTokenPublish",
+            "TensorScheduler::abortAccept",
+            "TensorScheduler::grantsForThisCycle",
+            "TensorScheduler::reportReplay",
+            "TensorScheduler::reportEngineDone",
+            "TensorScheduler::commitTick",
+            "GrantClass::VisibilityDrain",
+            "GrantClass::MmaArray",
+            "GrantClass::ResultSubphase",
+            "GrantClass::OperandRefill",
+            "GrantClass::DmaIssue",
+            "GrantClass::TcpIssue",
+            "GrantClass::LdstIssue",
+            "GrantClass::DescriptorFetch",
+            "sched_grant",
+            "sched_replay",
+            "sched_visibility_drain",
+            "sched_deadlock_probe",
+            "schedQueueRecordCount",
+            "schedReplayRecordCount",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr7-evidence",
+                    "src/lpu/sched/TensorScheduler.cc",
+                    f"missing TensorScheduler behavior marker {marker}",
+                )
+
+    sched_test = repo_root / "src" / "lpu" / "sched" / "TensorScheduler.test.cc"
+    if sched_test.is_file():
+        text = read_text(sched_test)
+        for marker in (
+            "SchedulerPriorityOrder",
+            "SchedulerQueueReserveCommitAbort",
+            "SchedulerHoldVsReplayIdentity",
+            "SchedulerNoStateWriteInEvaluate",
+            "SchedulerResourceBundleAllOrNone",
+            "SchedulerReplayReasonPassthrough",
+            "GrantClass::VisibilityDrain",
+            "GrantClass::MmaArray",
+            "SchedulerBlockReason::RangeHazard",
+            "SchedulerBlockReason::TmemDecodedGroupCredit",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr7-evidence",
+                    "src/lpu/sched/TensorScheduler.test.cc",
+                    f"missing TensorScheduler unit-test marker {marker}",
+                )
+
+    lpu_cc = repo_root / "src" / "lpu" / "LPUTile.cc"
+    if lpu_cc.is_file():
+        text = read_text(lpu_cc)
+        for marker in (
+            "std::make_unique<TensorScheduler>",
+            "tensorScheduler->drain()",
+            "tensorScheduler->hasSerializableLiveState()",
+            "tensorScheduler->serialize(cp)",
+            "tensorScheduler->unserialize(cp)",
+            "tensorScheduler->evaluate()",
+            "tensorScheduler->commitTick()",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr7-evidence",
+                    "src/lpu/LPUTile.cc",
+                    f"missing LPUTile TensorScheduler hook {marker}",
+                )
+
+
 def main() -> int:
     args = parse_args()
     repo_root = args.repo_root.resolve()
@@ -2408,6 +2549,7 @@ def main() -> int:
         validate_pr5_smem_subsystem(repo_root, failures)
         validate_pr6_tmem_subsystem(repo_root, failures)
         validate_pr7_range_scoreboard(repo_root, failures)
+        validate_pr7_tensor_scheduler(repo_root, failures)
         validate_no_non_pr0_claims(repo_root, failures)
     except OSError as exc:
         print(f"PR evidence: ERROR\nERROR {exc}")

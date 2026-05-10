@@ -24,6 +24,7 @@ namespace lpu
 class CompletionTable;
 class LpuO3Bridge;
 class RangeScoreboard;
+class TensorScheduler;
 class SmemSubsystem;
 class TAddrTable;
 class TensorFrontEnd;
@@ -153,6 +154,7 @@ class LPUTile : public ClockedObject
     std::unique_ptr<CompletionTable> completionTable;
     std::unique_ptr<TAddrTable> taddrTable;
     std::unique_ptr<RangeScoreboard> rangeScoreboard;
+    std::unique_ptr<TensorScheduler> tensorScheduler;
     std::unique_ptr<SmemSubsystem> smemSubsystem;
     std::unique_ptr<TmemSubsystem> tmemSubsystem;
     std::unique_ptr<TensorFrontEnd> tensorFrontEnd;
