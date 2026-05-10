@@ -13,6 +13,7 @@
 #include "lpu/ldst/ldst_engine.hh"
 #include "lpu/mem/SmemSubsystem.hh"
 #include "lpu/mem/TmemSubsystem.hh"
+#include "lpu/mma/mma_engine.hh"
 #include "lpu/o3/LpuO3Bridge.hh"
 #include "lpu/o3/RvvLpuIssueGuard.hh"
 #include "lpu/sched/TensorScheduler.hh"
@@ -145,6 +146,9 @@ LPUTile::LPUTile(const Params &p)
       ldstEngine(std::make_unique<LdstEngine>(
           name() + ".ldst", *tmemSubsystem, *regGroupScoreboard,
           *completionTable, *vrfAccess, this)),
+      mmaEngine(std::make_unique<MmaEngine>(
+          name() + ".mma", *smemSubsystem, *tmemSubsystem,
+          *functionalBackendImpl, *completionTable, this)),
       tensorFrontEnd(std::make_unique<TensorFrontEnd>(
           name() + ".tfe", *completionTable, *tensorScheduler,
           *smemSubsystem,
@@ -350,6 +354,10 @@ LPUTile::drain()
         DPRINTF(LpuDrain, "LPUTile drain waits on LDST engine\n");
         return DrainState::Draining;
     }
+    if (mmaEngine->drain() != DrainState::Drained) {
+        DPRINTF(LpuDrain, "LPUTile drain waits on MMA engine\n");
+        return DrainState::Draining;
+    }
     if (tensorScheduler->drain() != DrainState::Drained) {
         DPRINTF(LpuDrain, "LPUTile drain waits on TensorScheduler\n");
         return DrainState::Draining;
@@ -370,6 +378,7 @@ LPUTile::drainResume()
         dmaEngine->hasSerializableLiveState() ||
         tcpEngine->hasSerializableLiveState() ||
         ldstEngine->hasSerializableLiveState() ||
+        mmaEngine->hasSerializableLiveState() ||
         tensorScheduler->hasSerializableLiveState()) {
         DPRINTF(LpuDrain,
                 "LPUTile drain resume reschedules restored LPU work\n");
@@ -415,6 +424,7 @@ LPUTile::serialize(CheckpointOut &cp) const
     functionalBackendImpl->serialize(cp);
     tcpEngine->serialize(cp);
     ldstEngine->serialize(cp);
+    mmaEngine->serialize(cp);
     tensorScheduler->serialize(cp);
     tensorFrontEnd->serialize(cp);
     o3Bridge->serialize(cp);
@@ -504,6 +514,7 @@ LPUTile::unserialize(CheckpointIn &cp)
     functionalBackendImpl->unserialize(cp);
     tcpEngine->unserialize(cp);
     ldstEngine->unserialize(cp);
+    mmaEngine->unserialize(cp);
     tensorScheduler->unserialize(cp);
     tensorFrontEnd->unserialize(cp);
     o3Bridge->unserialize(cp);
@@ -521,6 +532,7 @@ LPUTile::scheduleTickIfNeeded()
          dmaEngine->hasSerializableLiveState() ||
          tcpEngine->hasSerializableLiveState() ||
          ldstEngine->hasSerializableLiveState() ||
+         mmaEngine->hasSerializableLiveState() ||
          tensorScheduler->hasPendingCommit()) && !tickEvent.scheduled()) {
         schedule(tickEvent, clockEdge(Cycles(1)));
     }
@@ -552,14 +564,17 @@ LPUTile::processTick()
     auto grant = tensorScheduler->grantsForThisCycle();
     if (grant.valid && (grant.grantClass == GrantClass::DmaIssue ||
                         grant.grantClass == GrantClass::TcpIssue ||
-                        grant.grantClass == GrantClass::LdstIssue)) {
+                        grant.grantClass == GrantClass::LdstIssue ||
+                        grant.grantClass == GrantClass::MmaArray)) {
         LpuStatus status = LpuStatus::Reject;
         if (grant.grantClass == GrantClass::DmaIssue) {
             status = dmaEngine->tryAcceptGrant(grant);
         } else if (grant.grantClass == GrantClass::TcpIssue) {
             status = tcpEngine->tryAcceptGrant(grant);
-        } else {
+        } else if (grant.grantClass == GrantClass::LdstIssue) {
             status = ldstEngine->tryAcceptGrant(grant);
+        } else {
+            status = mmaEngine->tryAcceptGrant(grant);
         }
         SchedulerGrantResult result;
         result.header.sourceModule = "LPUTile";
@@ -586,6 +601,8 @@ LPUTile::processTick()
     tcpEngine->commitTick();
     ldstEngine->evaluate();
     ldstEngine->commitTick();
+    mmaEngine->evaluate();
+    mmaEngine->commitTick();
     tensorScheduler->evaluate();
     tensorScheduler->commitTick();
 
@@ -598,6 +615,7 @@ LPUTile::processTick()
         dmaEngine->hasSerializableLiveState() ||
         tcpEngine->hasSerializableLiveState() ||
         ldstEngine->hasSerializableLiveState() ||
+        mmaEngine->hasSerializableLiveState() ||
         tensorScheduler->hasPendingCommit()) {
         schedule(tickEvent, clockEdge(Cycles(1)));
     }

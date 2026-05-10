@@ -551,7 +551,18 @@ TensorScheduler::grantPayloadFor(
 {
     switch (grant_class) {
       case GrantClass::MmaArray:
-        return MmaArrayReq{uop.token, uop.descriptorId};
+        {
+            MmaArrayReq req;
+            req.token = uop.token;
+            req.microtileId = uop.descriptorId;
+            if (std::holds_alternative<MmaQueueEntry>(uop.payload)) {
+                req.entry = std::get<MmaQueueEntry>(uop.payload);
+            } else {
+                req.entry = MmaQueueEntry{uop.debugId.descriptorId};
+                req.entry.token = uop.token;
+            }
+            return req;
+        }
       case GrantClass::ResultSubphase:
         return ResultPathReq{uop.token, 0};
       case GrantClass::OperandRefill:

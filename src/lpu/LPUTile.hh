@@ -26,6 +26,7 @@ class CompletionTable;
 class DmaEngine;
 class LdstEngine;
 class LpuO3Bridge;
+class MmaEngine;
 class RangeScoreboard;
 class TensorFunctionalBackend;
 class RegGroupScoreboard;
@@ -142,7 +143,7 @@ class LPUTile : public ClockedObject
     void scheduleTickForRestoredWork();
     void processTick();
 
-    static constexpr uint32_t checkpointSchemaVersion = 3;
+    static constexpr uint32_t checkpointSchemaVersion = 4;
     static constexpr uint64_t expectedLocalBytes = 256 * 1024;
     static constexpr uint64_t smemAccessGranularity = 256;
     static constexpr uint64_t expectedCompletionEntries = 64;
@@ -162,6 +163,7 @@ class LPUTile : public ClockedObject
     std::unique_ptr<TensorFunctionalBackend> functionalBackendImpl;
     std::unique_ptr<TcpEngine> tcpEngine;
     std::unique_ptr<LdstEngine> ldstEngine;
+    std::unique_ptr<MmaEngine> mmaEngine;
     std::unique_ptr<TensorFrontEnd> tensorFrontEnd;
     std::unique_ptr<LpuO3Bridge> o3Bridge;
 

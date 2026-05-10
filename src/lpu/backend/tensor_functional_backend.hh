@@ -43,19 +43,6 @@ enum class FunctionalStatusCode : uint8_t
     Timeout
 };
 
-enum class DotKind : uint8_t
-{
-    BF16,
-    FP16
-};
-
-enum class MmaAccMode : uint8_t
-{
-    Overwrite,
-    Accumulate,
-    RowScaleAccumulate
-};
-
 struct FunctionalStatus
 {
     FunctionalStatusCode code = FunctionalStatusCode::Ok;

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "base/statistics.hh"
+#include "lpu/backend/tensor_dtype.hh"
 #include "lpu/common/LpuClockedModule.hh"
 #include "lpu/common/LpuTypes.hh"
 #include "lpu/ldst/vrf_access_if.hh"
@@ -217,8 +218,62 @@ struct LdstQueueEntry
     RangeDigest tmemRange = 0;
 };
 
+enum class MmaTemplateClass : uint8_t
+{
+    ResidentBPeak,
+    ResidentBExtended,
+    ResidentBCompact,
+    AttentionPvResident,
+    LongKStreaming
+};
+
+enum class TensorSpace : uint8_t
+{
+    Smem,
+    Tmem
+};
+
+struct MmaDescriptorSnapshot
+{
+    std::array<uint8_t, 96> rawDesc = {};
+    uint16_t shapeId = 0;
+    DotKind dotKind = DotKind::BF16;
+    MmaAccMode accMode = MmaAccMode::Overwrite;
+    TensorSpace aSource = TensorSpace::Smem;
+    TensorSpace bSource = TensorSpace::Smem;
+    uint32_t aSaddr = 0;
+    TAddr aTaddr;
+    uint32_t aOffset = 0;
+    uint32_t bSaddr = 0;
+    TAddr dTaddr;
+    uint32_t dOffset = 0;
+    uint32_t strideA = 0;
+    uint32_t strideB = 0;
+    uint32_t strideD = 0;
+    LayoutRow layoutA;
+    LayoutRow layoutB;
+    LayoutRow layoutD;
+    uint32_t rowScalePtr = 0;
+    uint32_t aScaleDesc = 0;
+    uint32_t bScaleDesc = 0;
+    LpuErrorCode acceptedFault = LpuErrorCode::None;
+};
+
 struct MmaQueueEntry
 {
+    MmaQueueEntry() = default;
+    explicit MmaQueueEntry(uint64_t digest)
+        : descriptorId(digest), descriptorDigest(digest)
+    {
+    }
+
+    LpuReqHeader header;
+    Token token;
+    DescriptorId descriptorId = 0;
+    MmaDescriptorSnapshot desc;
+    RangeDigest sourceRanges = 0;
+    RangeDigest destRange = 0;
+    PayloadOwnership ownership = PayloadOwnership::CopiedBytes;
     uint64_t descriptorDigest = 0;
 };
 
@@ -239,6 +294,7 @@ struct MmaArrayReq
 {
     Token token;
     uint64_t microtileId = 0;
+    MmaQueueEntry entry;
 };
 
 struct ResultPathReq

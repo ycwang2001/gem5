@@ -22,6 +22,19 @@ enum class RoundingMode : uint8_t
     Rne
 };
 
+enum class DotKind : uint8_t
+{
+    BF16,
+    FP16
+};
+
+enum class MmaAccMode : uint8_t
+{
+    Overwrite,
+    Accumulate,
+    RowScaleAccumulate
+};
+
 float bf16BitsToFloat(uint16_t bits);
 float fp16BitsToFloat(uint16_t bits);
 uint16_t floatToBf16Bits(float value, RoundingMode rounding);
