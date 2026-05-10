@@ -2077,6 +2077,171 @@ def validate_pr5_smem_subsystem(repo_root: Path, failures) -> None:
                 )
 
 
+def validate_pr6_tmem_subsystem(repo_root: Path, failures) -> None:
+    required = (
+        "src/lpu/mem/TmemSubsystem.hh",
+        "src/lpu/mem/TmemSubsystem.cc",
+        "src/lpu/mem/SConscript",
+        "src/lpu/mem/TmemSubsystem.test.cc",
+    )
+    for rel_path in required:
+        require_file(repo_root, failures, rel_path)
+
+    mem_sconscript = repo_root / "src" / "lpu" / "mem" / "SConscript"
+    if mem_sconscript.is_file():
+        text = read_text(mem_sconscript)
+        for marker, detail in (
+            ("TmemSubsystem.cc", "missing TmemSubsystem.cc source registration"),
+            ("GTest('tmem_subsystem.test'", "missing TMEM GTest target"),
+            ("TmemSubsystem.test.cc", "missing TMEM GTest source registration"),
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr6-evidence",
+                    "src/lpu/mem/SConscript",
+                    detail,
+                )
+
+    tmem_hh = repo_root / "src" / "lpu" / "mem" / "TmemSubsystem.hh"
+    if tmem_hh.is_file():
+        text = read_text(tmem_hh)
+        for marker in (
+            "enum class TmemClientId",
+            "enum class TmemOp",
+            "enum class TmemAccessKind",
+            "struct ResolvedTmemRange",
+            "struct TmemResolvedReq",
+            "struct TmemDecode",
+            "struct TmemSpanProjection",
+            "struct TmemAdmission",
+            "struct TmemAccessResp",
+            "struct TmemResultSubphaseReq",
+            "tmemLinearLayoutRow",
+            "tmemResultCDLinearLayoutRow",
+            "tryAccept(const TmemAccessReq",
+            "tryAcceptResolved",
+            "reserveResultSubphase",
+            "std::optional<TmemAccessResp> takeResp",
+            "bytesByGroupDirection",
+            "dualLaneGrants",
+            "cFillBytes",
+            "dDrainBytes",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr6-evidence",
+                    "src/lpu/mem/TmemSubsystem.hh",
+                    f"missing TMEM interface marker {marker}",
+                )
+
+    tmem_cc = repo_root / "src" / "lpu" / "mem" / "TmemSubsystem.cc"
+    if tmem_cc.is_file():
+        text = read_text(tmem_cc)
+        for marker in (
+            "TmemSubsystem::tryAccept",
+            "TmemSubsystem::tryAcceptResolved",
+            "TmemSubsystem::reserveResultSubphase",
+            "TmemSubsystem::projectRequest",
+            "TmemSubsystem::decodeByte",
+            "TmemSubsystem::commitWrite",
+            "TmemSubsystem::makeResponse",
+            "decodedGroupBytes",
+            "bankWordBytes",
+            "serviceLanesPerGroup",
+            "TmemReplayReason::LocalBankOverlap",
+            "TmemReplayReason::ReadWriteSubphaseConflict",
+            "TmemReplayReason::SchedulePhaseMismatch",
+            "TmemReplayReason::ResultSubphaseBusy",
+            "SERIALIZE_CONTAINER(bytes)",
+            "tmemRespProjectionAddr",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr6-evidence",
+                    "src/lpu/mem/TmemSubsystem.cc",
+                    f"missing TMEM behavior marker {marker}",
+                )
+        if not re.search(
+            r"decodeByte.*?normalized_addr\s*>>\s*16.*?0x3.*?"
+            r"group_offset.*?>>\s*8.*?0x1.*?bankInGroup.*?>>\s*5.*?0xf",
+            text,
+            re.DOTALL,
+        ):
+            add_failure(
+                failures,
+                "pr6-evidence",
+                "src/lpu/mem/TmemSubsystem.cc",
+                "missing TMEM high-bit group/lane/bank decode formula",
+            )
+        if not re.search(
+            r"grant\.op\s*!=\s*req\.op.*?"
+            r"ReadWriteSubphaseConflict.*?"
+            r"grant\.schedulePhase\s*!=\s*projection\.schedulePhase.*?"
+            r"SchedulePhaseMismatch.*?"
+            r"grant\.bankMask\s*&\s*projection\.bankMask.*?"
+            r"LocalBankOverlap",
+            text,
+            re.DOTALL,
+        ):
+            add_failure(
+                failures,
+                "pr6-evidence",
+                "src/lpu/mem/TmemSubsystem.cc",
+                "missing dual-lane same-direction/phase/disjoint-bank rules",
+            )
+
+    tmem_test = repo_root / "src" / "lpu" / "mem" / "TmemSubsystem.test.cc"
+    if tmem_test.is_file():
+        text = read_text(tmem_test)
+        for marker in (
+            "ProfileGeometry4Bg",
+            "SramReqFieldAudit",
+            "TaddrLookupDecodeIgnoresHints",
+            "LinearProjectionReadWrite",
+            "DualLaneSamePhaseGrant",
+            "DualLaneDirectionMismatchReplay",
+            "DualLaneSchedulePhaseMismatchReplay",
+            "LocalBankOverlapReplay",
+            "BoundsFaultNoMutation",
+            "ResultSubphaseReservation",
+            "CheckpointRestoresStableResponseOnce",
+            "TmemReplayReason::LocalBankOverlap",
+            "TmemReplayReason::ReadWriteSubphaseConflict",
+            "TmemReplayReason::SchedulePhaseMismatch",
+            "TmemReplayReason::ResultSubphaseBusy",
+            "TmemRejectReason::BoundsFault",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr6-evidence",
+                    "src/lpu/mem/TmemSubsystem.test.cc",
+                    f"missing TMEM unit-test marker {marker}",
+                )
+
+    lpu_cc = repo_root / "src" / "lpu" / "LPUTile.cc"
+    if lpu_cc.is_file():
+        text = read_text(lpu_cc)
+        for marker in (
+            "std::make_unique<TmemSubsystem>",
+            "tmemSubsystem->hasPendingCommit()",
+            "tmemSubsystem->evaluate()",
+            "tmemSubsystem->commitTick()",
+            "tmemSubsystem->serialize(cp)",
+            "tmemSubsystem->unserialize(cp)",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr6-evidence",
+                    "src/lpu/LPUTile.cc",
+                    f"missing LPUTile TMEM hook {marker}",
+                )
+
+
 def main() -> int:
     args = parse_args()
     repo_root = args.repo_root.resolve()
@@ -2105,6 +2270,7 @@ def main() -> int:
         validate_pr2_completion_table(repo_root, failures)
         validate_pr4_taddr_table(repo_root, failures)
         validate_pr5_smem_subsystem(repo_root, failures)
+        validate_pr6_tmem_subsystem(repo_root, failures)
         validate_no_non_pr0_claims(repo_root, failures)
     except OSError as exc:
         print(f"PR evidence: ERROR\nERROR {exc}")

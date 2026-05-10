@@ -1,0 +1,441 @@
+#include <gtest/gtest.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <fstream>
+#include <type_traits>
+
+#include "base/gtest/serialization_fixture.hh"
+#include "base/statistics.hh"
+#include "lpu/mem/TmemSubsystem.hh"
+#include "sim/root.hh"
+#include "sim/serialize.hh"
+
+namespace gem5
+{
+
+Root *Root::_root = nullptr;
+
+} // namespace gem5
+
+namespace gem5::lpu
+{
+
+namespace
+{
+
+constexpr uint64_t TmemSize = 256 * 1024;
+constexpr uint64_t DecodedGroupBytes = 64 * 1024;
+constexpr uint64_t BankWordBytes = 32;
+constexpr uint64_t MaxRequestBytes = 256;
+
+ResolvedTmemRange
+resolvedRange(
+    uint8_t base_window, uint32_t base_offset, uint32_t size,
+    TAddrClass alloc_class = TAddrClass::Data)
+{
+    ResolvedTmemRange range;
+    TAddrBits bits;
+    bits.slot = 1;
+    bits.epoch = 1;
+    bits.classTag = alloc_class;
+    bits.profileTag = 0;
+    bits.kind = 1;
+    range.taddr = encodeTAddr(bits);
+    range.epoch = 1;
+    range.allocClass = alloc_class;
+    range.baseWindow = base_window;
+    range.baseOffset = base_offset;
+    range.sizeBytes = size;
+    range.roleHint = TAddrRoleHint::OAcc;
+    range.setId = 1;
+    range.preferredGroup = 0;
+    range.groupMask = 0x1;
+    return range;
+}
+
+TmemResolvedReq
+makeResolvedReq(
+    TmemOp op, const ResolvedTmemRange &range, uint32_t offset,
+    uint16_t bytes, const LayoutRow &layout)
+{
+    TmemResolvedReq req;
+    req.header.sourceModule = "TmemSubsystemTest";
+    req.header.destModule = "TmemSubsystem";
+    req.header.ownership = PayloadOwnership::CopiedBytes;
+    req.op = op;
+    req.accessKind = TmemAccessKind::BackendUnitTest;
+    req.range = range;
+    req.tOffset = offset;
+    req.bytes = bytes;
+    req.layoutRow = layout;
+    req.clientId = TmemClientId::BackendUnitTest;
+    return req;
+}
+
+class TmemSubsystemTest : public testing::Test
+{
+  protected:
+    statistics::Group statsRoot{nullptr};
+    TmemSubsystem tmem{"tmem_subsystem.test", TmemSize, nullptr,
+                       &statsRoot};
+
+    TmemAccessResp
+    expectRead(const TmemResolvedReq &req)
+    {
+        auto admission = tmem.tryAcceptResolved(req);
+        EXPECT_EQ(admission.status, LpuStatus::Accept);
+        EXPECT_NE(admission.token.value, 0);
+        auto resp = tmem.takeResp(req.clientId);
+        EXPECT_TRUE(resp.has_value());
+        EXPECT_EQ(resp->status, LpuStatus::DoneOk);
+        EXPECT_EQ(resp->bytes, req.bytes);
+        tmem.commitTick();
+        return *resp;
+    }
+
+    void
+    expectWrite(const TmemResolvedReq &req)
+    {
+        auto admission = tmem.tryAcceptResolved(req);
+        EXPECT_EQ(admission.status, LpuStatus::Accept);
+        EXPECT_NE(admission.token.value, 0);
+        EXPECT_TRUE(tmem.hasPendingCommit());
+        EXPECT_EQ(tmem.drain(), DrainState::Draining);
+        tmem.commitTick();
+        EXPECT_FALSE(tmem.hasPendingCommit());
+        EXPECT_EQ(tmem.drain(), DrainState::Drained);
+    }
+};
+
+class TmemSubsystemSerializationTest : public SerializationFixture
+{
+};
+
+uint8_t
+decodedGroup(Addr normalized_addr)
+{
+    return (normalized_addr >> 16) & 0x3;
+}
+
+uint8_t
+bankInGroup(Addr normalized_addr)
+{
+    const uint64_t group_offset = normalized_addr & (DecodedGroupBytes - 1);
+    return (group_offset >> 5) & 0xf;
+}
+
+} // namespace
+
+TEST_F(TmemSubsystemTest, ProfileGeometry4Bg)
+{
+    EXPECT_EQ(tmem.capacity(), TmemSize);
+    EXPECT_TRUE(tmem.containsNormalized(0, 1));
+    EXPECT_TRUE(tmem.containsNormalized(TmemSize - 1, 1));
+    EXPECT_FALSE(tmem.containsNormalized(TmemSize, 1));
+
+    const auto resp = expectRead(
+        makeResolvedReq(TmemOp::Read, resolvedRange(0, 0, TmemSize), 0,
+                        MaxRequestBytes, tmemLinearLayoutRow()));
+    EXPECT_EQ(resp.projection.layoutEntry, LayoutRowId::TmemLinear);
+    EXPECT_EQ(resp.projection.decodedGroup, 0);
+    EXPECT_EQ(resp.projection.lane256, 0);
+    EXPECT_EQ(resp.projection.bankMask, 0x00ff);
+    EXPECT_TRUE(resp.projection.singleDecodedGroup);
+    EXPECT_TRUE(resp.projection.peakClean);
+    EXPECT_EQ(resp.projection.byteMap[0].bankInGroup, 0);
+    EXPECT_EQ(resp.projection.byteMap[BankWordBytes].bankInGroup, 1);
+    EXPECT_EQ(resp.projection.byteMap[MaxRequestBytes - 1].bankInGroup, 7);
+
+    const auto group3_resp = expectRead(
+        makeResolvedReq(TmemOp::Read, resolvedRange(3, 0, DecodedGroupBytes),
+                        0, 32, tmemLinearLayoutRow()));
+    EXPECT_EQ(group3_resp.projection.decodedGroup, 3);
+    EXPECT_EQ(group3_resp.projection.byteMap[0].decodedGroup, 3);
+    EXPECT_EQ(group3_resp.projection.byteMap[0].normalizedAddr,
+              3 * DecodedGroupBytes);
+}
+
+TEST_F(TmemSubsystemTest, SramReqFieldAudit)
+{
+    static_assert(std::is_standard_layout_v<SramPortReq>);
+
+    EXPECT_EQ(offsetof(SramPortReq, header), 0);
+    EXPECT_GT(offsetof(SramPortReq, addr), offsetof(SramPortReq, op));
+    EXPECT_GT(offsetof(SramPortReq, layoutRow), offsetof(SramPortReq, bytes));
+    EXPECT_GT(offsetof(SramPortReq, writeData),
+              offsetof(SramPortReq, layoutRow));
+    EXPECT_GT(offsetof(SramPortReq, clientId),
+              offsetof(SramPortReq, writeData));
+    EXPECT_GT(offsetof(SramPortReq, debugId),
+              offsetof(SramPortReq, clientId));
+
+    const std::size_t end_of_allowed_fields =
+        offsetof(SramPortReq, debugId) + sizeof(DebugId);
+    const std::size_t aligned_end =
+        ((end_of_allowed_fields + alignof(SramPortReq) - 1) /
+         alignof(SramPortReq)) * alignof(SramPortReq);
+    EXPECT_EQ(sizeof(SramPortReq), aligned_end);
+}
+
+TEST_F(TmemSubsystemTest, TaddrLookupDecodeIgnoresHints)
+{
+    auto range = resolvedRange(2, 0, DecodedGroupBytes);
+    range.preferredGroup = 0;
+    range.groupMask = 0x1;
+
+    const auto resp = expectRead(
+        makeResolvedReq(TmemOp::Read, range, 0, MaxRequestBytes,
+                        tmemLinearLayoutRow()));
+    EXPECT_EQ(resp.projection.decodedGroup, 2);
+    EXPECT_EQ(resp.projection.byteMap[0].decodedGroup, 2);
+    EXPECT_EQ(decodedGroup(resp.projection.byteMap[0].normalizedAddr), 2);
+}
+
+TEST_F(TmemSubsystemTest, LinearProjectionReadWrite)
+{
+    auto write_req = makeResolvedReq(
+        TmemOp::Write, resolvedRange(1, 0, DecodedGroupBytes), 256,
+        MaxRequestBytes, tmemLinearLayoutRow());
+    for (uint16_t i = 0; i < MaxRequestBytes; ++i) {
+        write_req.writeData.data[i] = static_cast<uint8_t>(i ^ 0x3c);
+    }
+    expectWrite(write_req);
+
+    const auto resp = expectRead(
+        makeResolvedReq(TmemOp::Read, resolvedRange(1, 0, DecodedGroupBytes),
+                        256, MaxRequestBytes, tmemLinearLayoutRow()));
+    EXPECT_EQ(resp.projection.decodedGroup, 1);
+    EXPECT_EQ(resp.projection.lane256, 1);
+    EXPECT_EQ(resp.projection.bankMask, 0xff00);
+
+    for (uint16_t i = 0; i < MaxRequestBytes; ++i) {
+        const Addr normalized = DecodedGroupBytes + 256 + i;
+        const auto &span_byte = resp.projection.byteMap[i];
+        EXPECT_EQ(span_byte.containerLane, i);
+        EXPECT_EQ(span_byte.normalizedAddr, normalized);
+        EXPECT_EQ(span_byte.decodedGroup, decodedGroup(normalized));
+        EXPECT_EQ(span_byte.bankInGroup, bankInGroup(normalized));
+        EXPECT_EQ(resp.readData.data[i], static_cast<uint8_t>(i ^ 0x3c));
+    }
+}
+
+TEST_F(TmemSubsystemTest, DualLaneSamePhaseGrant)
+{
+    const auto range = resolvedRange(0, 0, DecodedGroupBytes);
+    auto low = makeResolvedReq(
+        TmemOp::Read, range, 0, MaxRequestBytes, tmemLinearLayoutRow(1));
+    auto high = makeResolvedReq(
+        TmemOp::Read, range, 256, MaxRequestBytes, tmemLinearLayoutRow(1));
+
+    auto first = tmem.tryAcceptResolved(low);
+    EXPECT_EQ(first.status, LpuStatus::Accept);
+    auto second = tmem.tryAcceptResolved(high);
+    EXPECT_EQ(second.status, LpuStatus::Accept);
+
+    auto first_resp = tmem.takeResp(TmemClientId::BackendUnitTest);
+    auto second_resp = tmem.takeResp(TmemClientId::BackendUnitTest);
+    ASSERT_TRUE(first_resp.has_value());
+    ASSERT_TRUE(second_resp.has_value());
+    EXPECT_EQ(first_resp->projection.bankMask, 0x00ff);
+    EXPECT_EQ(second_resp->projection.bankMask, 0xff00);
+    EXPECT_EQ(first_resp->projection.schedulePhase, 1);
+    EXPECT_EQ(second_resp->projection.schedulePhase, 1);
+    tmem.commitTick();
+}
+
+TEST_F(TmemSubsystemTest, DualLaneDirectionMismatchReplay)
+{
+    const auto range = resolvedRange(0, 0, DecodedGroupBytes);
+    auto read = makeResolvedReq(
+        TmemOp::Read, range, 0, MaxRequestBytes, tmemLinearLayoutRow());
+    auto write = makeResolvedReq(
+        TmemOp::Write, range, 256, MaxRequestBytes, tmemLinearLayoutRow());
+
+    auto first = tmem.tryAcceptResolved(read);
+    EXPECT_EQ(first.status, LpuStatus::Accept);
+    auto second = tmem.tryAcceptResolved(write);
+    EXPECT_EQ(second.status, LpuStatus::Replay);
+    EXPECT_EQ(second.replayReason,
+              TmemReplayReason::ReadWriteSubphaseConflict);
+    tmem.takeResp(TmemClientId::BackendUnitTest);
+    tmem.commitTick();
+}
+
+TEST_F(TmemSubsystemTest, DualLaneSchedulePhaseMismatchReplay)
+{
+    const auto range = resolvedRange(0, 0, DecodedGroupBytes);
+    auto first_req = makeResolvedReq(
+        TmemOp::Read, range, 0, MaxRequestBytes, tmemLinearLayoutRow(0));
+    auto second_req = makeResolvedReq(
+        TmemOp::Read, range, 256, MaxRequestBytes, tmemLinearLayoutRow(1));
+
+    auto first = tmem.tryAcceptResolved(first_req);
+    EXPECT_EQ(first.status, LpuStatus::Accept);
+    auto second = tmem.tryAcceptResolved(second_req);
+    EXPECT_EQ(second.status, LpuStatus::Replay);
+    EXPECT_EQ(second.replayReason, TmemReplayReason::SchedulePhaseMismatch);
+    tmem.takeResp(TmemClientId::BackendUnitTest);
+    tmem.commitTick();
+}
+
+TEST_F(TmemSubsystemTest, LocalBankOverlapReplay)
+{
+    const auto range = resolvedRange(0, 0, DecodedGroupBytes);
+    auto first_req = makeResolvedReq(
+        TmemOp::Read, range, 0, MaxRequestBytes, tmemLinearLayoutRow());
+    auto second_req = makeResolvedReq(
+        TmemOp::Read, range, 0, MaxRequestBytes, tmemLinearLayoutRow());
+
+    auto first = tmem.tryAcceptResolved(first_req);
+    EXPECT_EQ(first.status, LpuStatus::Accept);
+    auto second = tmem.tryAcceptResolved(second_req);
+    EXPECT_EQ(second.status, LpuStatus::Replay);
+    EXPECT_EQ(second.replayReason, TmemReplayReason::LocalBankOverlap);
+    tmem.takeResp(TmemClientId::BackendUnitTest);
+    tmem.commitTick();
+}
+
+TEST_F(TmemSubsystemTest, BoundsFaultNoMutation)
+{
+    const auto range = resolvedRange(0, 0, 64);
+    auto valid_write =
+        makeResolvedReq(TmemOp::Write, range, 0, 32, tmemLinearLayoutRow());
+    for (uint16_t i = 0; i < valid_write.bytes; ++i) {
+        valid_write.writeData.data[i] = 0x7d;
+    }
+    expectWrite(valid_write);
+
+    auto out_of_bounds =
+        makeResolvedReq(TmemOp::Write, range, 48, 32, tmemLinearLayoutRow());
+    for (uint16_t i = 0; i < out_of_bounds.bytes; ++i) {
+        out_of_bounds.writeData.data[(48 + i) & 0xff] = 0xe1;
+    }
+    const auto admission = tmem.tryAcceptResolved(out_of_bounds);
+    EXPECT_EQ(admission.status, LpuStatus::Reject);
+    EXPECT_EQ(admission.rejectReason, TmemRejectReason::BoundsFault);
+    EXPECT_FALSE(tmem.hasPendingCommit());
+    EXPECT_FALSE(tmem.respReady(TmemClientId::BackendUnitTest));
+
+    const auto resp =
+        expectRead(makeResolvedReq(TmemOp::Read, range, 0, 64,
+                                   tmemLinearLayoutRow()));
+    for (uint16_t i = 0; i < 32; ++i) {
+        EXPECT_EQ(resp.readData.data[i], 0x7d);
+    }
+    for (uint16_t i = 32; i < 64; ++i) {
+        EXPECT_EQ(resp.readData.data[i], 0);
+    }
+}
+
+TEST_F(TmemSubsystemTest, ResultSubphaseReservation)
+{
+    TmemResultSubphaseReq cfill;
+    cfill.header.sourceModule = "TmemSubsystemTest";
+    cfill.decodedGroup = 1;
+    cfill.accessKind = TmemAccessKind::MmaCRead;
+    cfill.schedulePhase = 2;
+    cfill.cycles = 2;
+
+    auto first = tmem.reserveResultSubphase(cfill);
+    EXPECT_EQ(first.status, LpuStatus::Accept);
+
+    TmemResultSubphaseReq ddrain = cfill;
+    ddrain.accessKind = TmemAccessKind::MmaDWrite;
+    auto replay = tmem.reserveResultSubphase(ddrain);
+    EXPECT_EQ(replay.status, LpuStatus::Replay);
+    EXPECT_EQ(replay.replayReason, TmemReplayReason::ResultSubphaseBusy);
+
+    auto cfill_read = makeResolvedReq(
+        TmemOp::Read, resolvedRange(1, 0, DecodedGroupBytes, TAddrClass::Acc),
+        0, MaxRequestBytes, tmemResultCDLinearLayoutRow(2));
+    cfill_read.accessKind = TmemAccessKind::MmaCRead;
+    cfill_read.clientId = TmemClientId::MmaCFill;
+    EXPECT_EQ(tmem.tryAcceptResolved(cfill_read).status, LpuStatus::Accept);
+
+    auto wrong_phase = cfill_read;
+    wrong_phase.tOffset = 256;
+    wrong_phase.layoutRow = tmemResultCDLinearLayoutRow(3);
+    auto phase_replay = tmem.tryAcceptResolved(wrong_phase);
+    EXPECT_EQ(phase_replay.status, LpuStatus::Replay);
+    EXPECT_EQ(phase_replay.replayReason, TmemReplayReason::ResultSubphaseBusy);
+    tmem.takeResp(TmemClientId::MmaCFill);
+
+    tmem.commitTick();
+    EXPECT_TRUE(tmem.hasPendingCommit());
+    tmem.commitTick();
+    EXPECT_FALSE(tmem.hasPendingCommit());
+}
+
+TEST_F(TmemSubsystemSerializationTest, CheckpointRestoresStableResponseOnce)
+{
+    statistics::Group sourceStatsRoot{nullptr};
+    TmemSubsystem tmem{"tmem_checkpoint_source", TmemSize, nullptr,
+                       &sourceStatsRoot};
+    auto range = resolvedRange(0, 0, DecodedGroupBytes);
+
+    auto write_req = makeResolvedReq(
+        TmemOp::Write, range, 64, 32, tmemLinearLayoutRow());
+    for (uint16_t i = 0; i < write_req.bytes; ++i) {
+        write_req.writeData.data[64 + i] = static_cast<uint8_t>(0x40 + i);
+    }
+    EXPECT_EQ(tmem.tryAcceptResolved(write_req).status, LpuStatus::Accept);
+    EXPECT_EQ(tmem.drain(), DrainState::Draining);
+    tmem.commitTick();
+    EXPECT_EQ(tmem.drain(), DrainState::Drained);
+
+    auto read_req = makeResolvedReq(
+        TmemOp::Read, range, 64, 32, tmemLinearLayoutRow());
+    read_req.debugId.tid = 5;
+    read_req.debugId.seqNum = 0x1234;
+    read_req.debugId.tokenBits = 0x5678;
+    read_req.debugId.descriptorId = 0x9abc;
+    read_req.debugId.moduleId = 0x21;
+    EXPECT_EQ(tmem.tryAcceptResolved(read_req).status, LpuStatus::Accept);
+    EXPECT_TRUE(tmem.respReady(TmemClientId::BackendUnitTest));
+    EXPECT_EQ(tmem.drain(), DrainState::Draining);
+    tmem.commitTick();
+    EXPECT_EQ(tmem.drain(), DrainState::Drained);
+
+    {
+        std::ofstream cp(getCptPath());
+        Serializable::ScopedCheckpointSection scs(cp, "Tmem");
+        tmem.serialize(cp);
+    }
+
+    statistics::Group restoredStatsRoot{nullptr};
+    TmemSubsystem restored{"tmem_checkpoint_restored", TmemSize, nullptr,
+                           &restoredStatsRoot};
+    {
+        CheckpointIn cp(getDirName());
+        Serializable::ScopedCheckpointSection scs(cp, "Tmem");
+        restored.unserialize(cp);
+    }
+
+    ASSERT_TRUE(restored.respReady(TmemClientId::BackendUnitTest));
+    auto resp = restored.takeResp(TmemClientId::BackendUnitTest);
+    ASSERT_TRUE(resp.has_value());
+    EXPECT_EQ(resp->status, LpuStatus::DoneOk);
+    EXPECT_EQ(resp->bytes, read_req.bytes);
+    EXPECT_EQ(resp->projection.layoutEntry, LayoutRowId::TmemLinear);
+    EXPECT_EQ(resp->projection.decodedGroup, 0);
+    EXPECT_EQ(resp->projection.bankMask, 0x0004);
+    EXPECT_EQ(resp->debugId.tid, read_req.debugId.tid);
+    EXPECT_EQ(resp->debugId.seqNum, read_req.debugId.seqNum);
+    EXPECT_EQ(resp->debugId.tokenBits, read_req.debugId.tokenBits);
+    EXPECT_EQ(resp->debugId.descriptorId, read_req.debugId.descriptorId);
+    EXPECT_EQ(resp->debugId.moduleId, read_req.debugId.moduleId);
+    for (uint16_t i = 0; i < resp->bytes; ++i) {
+        const auto &span_byte = resp->projection.byteMap[i];
+        EXPECT_EQ(span_byte.containerLane, 64 + i);
+        EXPECT_EQ(span_byte.normalizedAddr, 64 + i);
+        EXPECT_EQ(span_byte.decodedGroup, 0);
+        EXPECT_EQ(span_byte.bankInGroup, 2);
+        EXPECT_EQ(resp->readData.data[64 + i],
+                  static_cast<uint8_t>(0x40 + i));
+    }
+
+    EXPECT_FALSE(restored.respReady(TmemClientId::BackendUnitTest));
+}
+
+} // namespace gem5::lpu

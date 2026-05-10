@@ -26,6 +26,7 @@ class LpuO3Bridge;
 class SmemSubsystem;
 class TAddrTable;
 class TensorFrontEnd;
+class TmemSubsystem;
 
 class LPUTile : public ClockedObject
 {
@@ -151,6 +152,7 @@ class LPUTile : public ClockedObject
     std::unique_ptr<CompletionTable> completionTable;
     std::unique_ptr<TAddrTable> taddrTable;
     std::unique_ptr<SmemSubsystem> smemSubsystem;
+    std::unique_ptr<TmemSubsystem> tmemSubsystem;
     std::unique_ptr<TensorFrontEnd> tensorFrontEnd;
     std::unique_ptr<LpuO3Bridge> o3Bridge;
 

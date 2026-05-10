@@ -5,6 +5,7 @@
 #include "debug/LpuTrace.hh"
 #include "lpu/frontend/TensorFrontEnd.hh"
 #include "lpu/mem/SmemSubsystem.hh"
+#include "lpu/mem/TmemSubsystem.hh"
 #include "lpu/o3/LpuO3Bridge.hh"
 #include "lpu/state/completion_table.hh"
 #include "lpu/state/taddr_table.hh"
@@ -136,6 +137,8 @@ LPUTile::LPUTile(const Params &p)
           name() + ".taddr", p.tmem_size, this)),
       smemSubsystem(std::make_unique<SmemSubsystem>(
           name() + ".smem_subsystem", p.smem_base, p.smem_size, this)),
+      tmemSubsystem(std::make_unique<TmemSubsystem>(
+          name() + ".tmem_subsystem", p.tmem_size, taddrTable.get(), this)),
       tensorFrontEnd(std::make_unique<TensorFrontEnd>(
           name() + ".tfe", *completionTable, *smemSubsystem,
           p.tcp_queue_entries)),
@@ -280,6 +283,10 @@ LPUTile::drain()
         DPRINTF(LpuDrain, "LPUTile drain waits on SMEM subsystem\n");
         return DrainState::Draining;
     }
+    if (tmemSubsystem->drain() != DrainState::Drained) {
+        DPRINTF(LpuDrain, "LPUTile drain waits on TMEM subsystem\n");
+        return DrainState::Draining;
+    }
     if (completionTable->drain() != DrainState::Drained) {
         DPRINTF(LpuDrain, "LPUTile drain waits on completion reservations\n");
         return DrainState::Draining;
@@ -296,6 +303,7 @@ void
 LPUTile::drainResume()
 {
     if (smemSubsystem->hasPendingCommit() ||
+        tmemSubsystem->hasPendingCommit() ||
         completionTable->hasSerializableLiveState() ||
         taddrTable->hasSerializableLiveState()) {
         DPRINTF(LpuDrain,
@@ -332,6 +340,7 @@ LPUTile::serialize(CheckpointOut &cp) const
     paramOut(cp, "traceIncludePayloadPreview", traceIncludePayloadPreview);
     paramOut(cp, "traceMaxQueuedRecords", traceMaxQueuedRecords);
     smemSubsystem->serialize(cp);
+    tmemSubsystem->serialize(cp);
     completionTable->serialize(cp);
     taddrTable->serialize(cp);
     tensorFrontEnd->serialize(cp);
@@ -408,6 +417,7 @@ LPUTile::unserialize(CheckpointIn &cp)
              "%s checkpoint manifest does not match current config\n",
              name());
     smemSubsystem->unserialize(cp);
+    tmemSubsystem->unserialize(cp);
     completionTable->unserialize(cp);
     taddrTable->unserialize(cp);
     tensorFrontEnd->unserialize(cp);
@@ -418,6 +428,7 @@ void
 LPUTile::scheduleTickIfNeeded()
 {
     if ((smemSubsystem->hasPendingCommit() ||
+         tmemSubsystem->hasPendingCommit() ||
          completionTable->hasPendingCommit() ||
          taddrTable->hasPendingCommit()) && !tickEvent.scheduled()) {
         schedule(tickEvent, clockEdge(Cycles(1)));
@@ -437,12 +448,15 @@ LPUTile::processTick()
 {
     smemSubsystem->evaluate();
     smemSubsystem->commitTick();
+    tmemSubsystem->evaluate();
+    tmemSubsystem->commitTick();
     taddrTable->evaluate();
     taddrTable->commitTick();
     completionTable->evaluate();
     completionTable->commitTick();
 
     if (smemSubsystem->hasPendingCommit() ||
+        tmemSubsystem->hasPendingCommit() ||
         completionTable->hasPendingCommit() ||
         taddrTable->hasPendingCommit()) {
         schedule(tickEvent, clockEdge(Cycles(1)));

@@ -69,7 +69,11 @@ enum class LayoutRowId : uint8_t
     Invalid,
     TdmaG2SLinear,
     TdmaG2SPower2Xor16,
-    TdmaG2SChunkPhase12
+    TdmaG2SChunkPhase12,
+    TmemLinear,
+    TmemVectorRowPacketSwizzled,
+    TmemMatrixRowPacketSwizzled,
+    TmemResultCDLinear
 };
 
 enum class SramRejectReason : uint8_t
