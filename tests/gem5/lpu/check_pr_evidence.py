@@ -2247,6 +2247,137 @@ def validate_pr6_tmem_subsystem(repo_root: Path, failures) -> None:
                 )
 
 
+def validate_pr7_range_scoreboard(repo_root: Path, failures) -> None:
+    required = (
+        "src/lpu/state/range_scoreboard.hh",
+        "src/lpu/state/range_scoreboard.cc",
+        "src/lpu/state/range_scoreboard.test.cc",
+        "src/lpu/state/SConscript",
+    )
+    for rel_path in required:
+        require_file(repo_root, failures, rel_path)
+
+    state_sconscript = repo_root / "src" / "lpu" / "state" / "SConscript"
+    if state_sconscript.is_file():
+        text = read_text(state_sconscript)
+        for marker, detail in (
+            ("range_scoreboard.cc", "missing RangeScoreboard source registration"),
+            ("GTest('range_scoreboard.test'", "missing RangeScoreboard GTest target"),
+            ("range_scoreboard.test.cc", "missing RangeScoreboard GTest source registration"),
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr7-evidence",
+                    "src/lpu/state/SConscript",
+                    detail,
+                )
+
+    range_hh = repo_root / "src" / "lpu" / "state" / "range_scoreboard.hh"
+    if range_hh.is_file():
+        text = read_text(range_hh)
+        for marker in (
+            "enum class TensorRangeSpace",
+            "enum class RangeAccess",
+            "enum class RangeHazardKind",
+            "struct TensorRange",
+            "struct RangeReservation",
+            "struct RangeAcquireReq",
+            "struct RangeCommitAcceptReq",
+            "struct RangeReleaseReq",
+            "struct RangeConflict",
+            "class RangeScoreboard",
+            "tryAcquire",
+            "commitAccept",
+            "abortAccept",
+            "releaseOnVisDone",
+            "markBypassVisible",
+            "queryConflicts",
+            "activeLocksBySpace",
+            "waitCyclesByProducerEngine",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr7-evidence",
+                    "src/lpu/state/range_scoreboard.hh",
+                    f"missing RangeScoreboard interface marker {marker}",
+                )
+
+    range_cc = repo_root / "src" / "lpu" / "state" / "range_scoreboard.cc"
+    if range_cc.is_file():
+        text = read_text(range_cc)
+        for marker in (
+            "RangeScoreboard::tryAcquire",
+            "RangeScoreboard::commitAccept",
+            "RangeScoreboard::abortAccept",
+            "RangeScoreboard::releaseOnVisDone",
+            "RangeScoreboard::markBypassVisible",
+            "RangeScoreboard::queryConflicts",
+            "RangeScoreboard::classifyHazard",
+            "RangeScoreboard::bypassAllows",
+            "RangeHazardKind::RAW",
+            "RangeHazardKind::WAR",
+            "RangeHazardKind::WAW",
+            "RangeHazardKind::SameOutputAccumulate",
+            "tokenVisDone",
+            "range_acquire",
+            "range_release_vis_done",
+            "rangeLockCount",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr7-evidence",
+                    "src/lpu/state/range_scoreboard.cc",
+                    f"missing RangeScoreboard behavior marker {marker}",
+                )
+
+    range_test = repo_root / "src" / "lpu" / "state" / "range_scoreboard.test.cc"
+    if range_test.is_file():
+        text = read_text(range_test)
+        for marker in (
+            "RawWarWawMatrix",
+            "IndependentMmaOverlapsNoConflict",
+            "ReleaseRequiresVisDone",
+            "AbortPreservesAtomicAcquire",
+            "AccumulateWaitsForVisibleOrBypass",
+            "MalformedOverflowReject",
+            "RangeHazardKind::RAW",
+            "RangeHazardKind::WAR",
+            "RangeHazardKind::WAW",
+            "RangeHazardKind::SameOutputAccumulate",
+            "tokenVisDone = false",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr7-evidence",
+                    "src/lpu/state/range_scoreboard.test.cc",
+                    f"missing RangeScoreboard unit-test marker {marker}",
+                )
+
+    lpu_cc = repo_root / "src" / "lpu" / "LPUTile.cc"
+    if lpu_cc.is_file():
+        text = read_text(lpu_cc)
+        for marker in (
+            "std::make_unique<RangeScoreboard>",
+            "rangeScoreboard->drain()",
+            "rangeScoreboard->hasSerializableLiveState()",
+            "rangeScoreboard->serialize(cp)",
+            "rangeScoreboard->unserialize(cp)",
+            "rangeScoreboard->evaluate()",
+            "rangeScoreboard->commitTick()",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr7-evidence",
+                    "src/lpu/LPUTile.cc",
+                    f"missing LPUTile RangeScoreboard hook {marker}",
+                )
+
+
 def main() -> int:
     args = parse_args()
     repo_root = args.repo_root.resolve()
@@ -2276,6 +2407,7 @@ def main() -> int:
         validate_pr4_taddr_table(repo_root, failures)
         validate_pr5_smem_subsystem(repo_root, failures)
         validate_pr6_tmem_subsystem(repo_root, failures)
+        validate_pr7_range_scoreboard(repo_root, failures)
         validate_no_non_pr0_claims(repo_root, failures)
     except OSError as exc:
         print(f"PR evidence: ERROR\nERROR {exc}")

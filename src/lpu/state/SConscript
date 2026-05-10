@@ -4,3 +4,11 @@ Import('*')
 
 Source('completion_table.cc')
 Source('taddr_table.cc')
+Source('range_scoreboard.cc')
+
+GTest('range_scoreboard.test', 'range_scoreboard.test.cc',
+      'range_scoreboard.cc',
+      '../common/LpuClockedModule.cc',
+      '../../base/statistics.cc',
+      '../../base/stats/group.cc', '../../base/stats/info.cc',
+      with_tag('gem5 serialize'))

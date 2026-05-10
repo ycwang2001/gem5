@@ -8,6 +8,7 @@
 #include "lpu/mem/TmemSubsystem.hh"
 #include "lpu/o3/LpuO3Bridge.hh"
 #include "lpu/state/completion_table.hh"
+#include "lpu/state/range_scoreboard.hh"
 #include "lpu/state/taddr_table.hh"
 #include "mem/packet.hh"
 #include "sim/serialize.hh"
@@ -135,6 +136,8 @@ LPUTile::LPUTile(const Params &p)
           name() + ".completion", p.completion_entries, this)),
       taddrTable(std::make_unique<TAddrTable>(
           name() + ".taddr", p.tmem_size, this)),
+      rangeScoreboard(std::make_unique<RangeScoreboard>(
+          name() + ".range_scoreboard", this)),
       smemSubsystem(std::make_unique<SmemSubsystem>(
           name() + ".smem_subsystem", p.smem_base, p.smem_size, this)),
       tmemSubsystem(std::make_unique<TmemSubsystem>(
@@ -295,6 +298,10 @@ LPUTile::drain()
         DPRINTF(LpuDrain, "LPUTile drain waits on TAddrTable\n");
         return DrainState::Draining;
     }
+    if (rangeScoreboard->drain() != DrainState::Drained) {
+        DPRINTF(LpuDrain, "LPUTile drain waits on RangeScoreboard\n");
+        return DrainState::Draining;
+    }
     DPRINTF(LpuDrain, "LPUTile drained\n");
     return DrainState::Drained;
 }
@@ -305,7 +312,8 @@ LPUTile::drainResume()
     if (smemSubsystem->hasPendingCommit() ||
         tmemSubsystem->hasPendingCommit() ||
         completionTable->hasSerializableLiveState() ||
-        taddrTable->hasSerializableLiveState()) {
+        taddrTable->hasSerializableLiveState() ||
+        rangeScoreboard->hasSerializableLiveState()) {
         DPRINTF(LpuDrain,
                 "LPUTile drain resume reschedules restored LPU work\n");
         scheduleTickForRestoredWork();
@@ -343,6 +351,7 @@ LPUTile::serialize(CheckpointOut &cp) const
     tmemSubsystem->serialize(cp);
     completionTable->serialize(cp);
     taddrTable->serialize(cp);
+    rangeScoreboard->serialize(cp);
     tensorFrontEnd->serialize(cp);
     o3Bridge->serialize(cp);
 }
@@ -420,6 +429,7 @@ LPUTile::unserialize(CheckpointIn &cp)
     tmemSubsystem->unserialize(cp);
     completionTable->unserialize(cp);
     taddrTable->unserialize(cp);
+    rangeScoreboard->unserialize(cp);
     tensorFrontEnd->unserialize(cp);
     o3Bridge->unserialize(cp);
 }
@@ -430,7 +440,8 @@ LPUTile::scheduleTickIfNeeded()
     if ((smemSubsystem->hasPendingCommit() ||
          tmemSubsystem->hasPendingCommit() ||
          completionTable->hasPendingCommit() ||
-         taddrTable->hasPendingCommit()) && !tickEvent.scheduled()) {
+         taddrTable->hasPendingCommit() ||
+         rangeScoreboard->hasPendingCommit()) && !tickEvent.scheduled()) {
         schedule(tickEvent, clockEdge(Cycles(1)));
     }
 }
@@ -454,11 +465,14 @@ LPUTile::processTick()
     taddrTable->commitTick();
     completionTable->evaluate();
     completionTable->commitTick();
+    rangeScoreboard->evaluate();
+    rangeScoreboard->commitTick();
 
     if (smemSubsystem->hasPendingCommit() ||
         tmemSubsystem->hasPendingCommit() ||
         completionTable->hasPendingCommit() ||
-        taddrTable->hasPendingCommit()) {
+        taddrTable->hasPendingCommit() ||
+        rangeScoreboard->hasPendingCommit()) {
         schedule(tickEvent, clockEdge(Cycles(1)));
     }
 }
