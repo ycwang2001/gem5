@@ -23,10 +23,12 @@ namespace lpu
 {
 
 class CompletionTable;
+class LdstEngine;
 class LpuO3Bridge;
 class RangeScoreboard;
 class RegGroupScoreboard;
 struct RvvRegGroupConflictSummary;
+class SimpleVrfAccess;
 class TensorScheduler;
 class SmemSubsystem;
 class TAddrTable;
@@ -164,6 +166,8 @@ class LPUTile : public ClockedObject
     std::unique_ptr<TensorScheduler> tensorScheduler;
     std::unique_ptr<SmemSubsystem> smemSubsystem;
     std::unique_ptr<TmemSubsystem> tmemSubsystem;
+    std::unique_ptr<SimpleVrfAccess> vrfAccess;
+    std::unique_ptr<LdstEngine> ldstEngine;
     std::unique_ptr<TensorFrontEnd> tensorFrontEnd;
     std::unique_ptr<LpuO3Bridge> o3Bridge;
 

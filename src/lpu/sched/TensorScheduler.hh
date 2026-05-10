@@ -12,7 +12,10 @@
 #include "base/statistics.hh"
 #include "lpu/common/LpuClockedModule.hh"
 #include "lpu/common/LpuTypes.hh"
+#include "lpu/ldst/vrf_access_if.hh"
 #include "lpu/state/completion_table.hh"
+#include "lpu/state/reg_group_scoreboard.hh"
+#include "lpu/state/taddr_table.hh"
 #include "lpu/state/token.hh"
 
 namespace gem5::lpu
@@ -80,7 +83,30 @@ struct TcpQueueEntry
 
 struct LdstQueueEntry
 {
-    uint64_t descriptorDigest = 0;
+    struct DescriptorSnapshot
+    {
+        std::array<uint8_t, 32> rawDesc = {};
+        LdstDirection dir = LdstDirection::TmemToVrf;
+        LdstRedOp redop = LdstRedOp::None;
+        LdstPackMode packMode = LdstPackMode::None;
+        bool splitEnable = false;
+        uint16_t halfSplitOffset = 0;
+        TAddr taddr;
+        uint32_t tOffset = 0;
+        uint16_t elemCount = 0;
+        LdstDType dtype = LdstDType::U8;
+        LdstLaneOrder laneOrder = LdstLaneOrder::Linear;
+        uint16_t elemStride = 1;
+        uint32_t debugField = 0;
+    };
+
+    LpuReqHeader header;
+    Token token;
+    DescriptorId descriptorId = 0;
+    DescriptorSnapshot desc;
+    VrfPayloadSchema vrfSchema;
+    RegGroupReservation reservation;
+    RangeDigest tmemRange = 0;
 };
 
 struct MmaQueueEntry

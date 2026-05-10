@@ -37,7 +37,11 @@ uop(Token tok, TensorUopClass queue_class, GrantClass grant_class)
     if (queue_class == TensorUopClass::Tcp) {
         work.payload = TcpQueueEntry{work.debugId.descriptorId};
     } else if (queue_class == TensorUopClass::Ldst) {
-        work.payload = LdstQueueEntry{work.debugId.descriptorId};
+        LdstQueueEntry entry;
+        entry.descriptorId = work.debugId.descriptorId;
+        entry.token = tok;
+        entry.header = work.header;
+        work.payload = entry;
     } else if (queue_class == TensorUopClass::Mma) {
         work.payload = MmaQueueEntry{work.debugId.descriptorId};
     } else if (queue_class == TensorUopClass::DescriptorFetch) {

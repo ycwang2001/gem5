@@ -1,0 +1,17 @@
+# -*- mode:python -*-
+
+Import('*')
+
+Source('ldst_engine.cc')
+Source('vrf_access_if.cc')
+
+GTest('ldst_engine.test', 'ldst_engine.test.cc',
+      'ldst_engine.cc', 'vrf_access_if.cc',
+      '../mem/TmemSubsystem.cc',
+      '../state/taddr_table.cc',
+      '../state/reg_group_scoreboard.cc',
+      '../state/completion_table.cc',
+      '../common/LpuClockedModule.cc',
+      '../../base/statistics.cc',
+      '../../base/stats/group.cc', '../../base/stats/info.cc',
+      with_tag('gem5 serialize'))

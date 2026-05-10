@@ -570,7 +570,11 @@ TensorScheduler::grantPayloadFor(
         if (std::holds_alternative<LdstQueueEntry>(uop.payload)) {
             return std::get<LdstQueueEntry>(uop.payload);
         }
-        return LdstQueueEntry{uop.debugId.descriptorId};
+        {
+            LdstQueueEntry entry;
+            entry.descriptorId = uop.debugId.descriptorId;
+            return entry;
+        }
       case GrantClass::DescriptorFetch:
         if (std::holds_alternative<DescriptorFetchWork>(uop.payload)) {
             return std::get<DescriptorFetchWork>(uop.payload);

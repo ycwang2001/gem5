@@ -6,6 +6,7 @@
 #include "debug/LpuO3.hh"
 #include "debug/LpuTrace.hh"
 #include "lpu/frontend/TensorFrontEnd.hh"
+#include "lpu/ldst/ldst_engine.hh"
 #include "lpu/mem/SmemSubsystem.hh"
 #include "lpu/mem/TmemSubsystem.hh"
 #include "lpu/o3/LpuO3Bridge.hh"
@@ -153,6 +154,10 @@ LPUTile::LPUTile(const Params &p)
           name() + ".smem_subsystem", p.smem_base, p.smem_size, this)),
       tmemSubsystem(std::make_unique<TmemSubsystem>(
           name() + ".tmem_subsystem", p.tmem_size, taddrTable.get(), this)),
+      vrfAccess(std::make_unique<SimpleVrfAccess>(256)),
+      ldstEngine(std::make_unique<LdstEngine>(
+          name() + ".ldst", *tmemSubsystem, *regGroupScoreboard,
+          *completionTable, *vrfAccess, this)),
       tensorFrontEnd(std::make_unique<TensorFrontEnd>(
           name() + ".tfe", *completionTable, *smemSubsystem,
           p.tcp_queue_entries)),
@@ -337,6 +342,10 @@ LPUTile::drain()
         DPRINTF(LpuDrain, "LPUTile drain waits on RegGroupScoreboard\n");
         return DrainState::Draining;
     }
+    if (ldstEngine->drain() != DrainState::Drained) {
+        DPRINTF(LpuDrain, "LPUTile drain waits on LDST engine\n");
+        return DrainState::Draining;
+    }
     if (tensorScheduler->drain() != DrainState::Drained) {
         DPRINTF(LpuDrain, "LPUTile drain waits on TensorScheduler\n");
         return DrainState::Draining;
@@ -354,6 +363,7 @@ LPUTile::drainResume()
         taddrTable->hasSerializableLiveState() ||
         rangeScoreboard->hasSerializableLiveState() ||
         regGroupScoreboard->hasSerializableLiveState() ||
+        ldstEngine->hasSerializableLiveState() ||
         tensorScheduler->hasSerializableLiveState()) {
         DPRINTF(LpuDrain,
                 "LPUTile drain resume reschedules restored LPU work\n");
@@ -394,6 +404,7 @@ LPUTile::serialize(CheckpointOut &cp) const
     taddrTable->serialize(cp);
     rangeScoreboard->serialize(cp);
     regGroupScoreboard->serialize(cp);
+    ldstEngine->serialize(cp);
     tensorScheduler->serialize(cp);
     tensorFrontEnd->serialize(cp);
     o3Bridge->serialize(cp);
@@ -474,6 +485,7 @@ LPUTile::unserialize(CheckpointIn &cp)
     taddrTable->unserialize(cp);
     rangeScoreboard->unserialize(cp);
     regGroupScoreboard->unserialize(cp);
+    ldstEngine->unserialize(cp);
     tensorScheduler->unserialize(cp);
     tensorFrontEnd->unserialize(cp);
     o3Bridge->unserialize(cp);
@@ -488,6 +500,7 @@ LPUTile::scheduleTickIfNeeded()
          taddrTable->hasPendingCommit() ||
          rangeScoreboard->hasPendingCommit() ||
          regGroupScoreboard->hasPendingCommit() ||
+         ldstEngine->hasSerializableLiveState() ||
          tensorScheduler->hasPendingCommit()) && !tickEvent.scheduled()) {
         schedule(tickEvent, clockEdge(Cycles(1)));
     }
@@ -516,6 +529,30 @@ LPUTile::processTick()
     rangeScoreboard->commitTick();
     regGroupScoreboard->evaluate();
     regGroupScoreboard->commitTick();
+    auto grant = tensorScheduler->grantsForThisCycle();
+    if (grant.valid && grant.grantClass == GrantClass::LdstIssue) {
+        auto status = ldstEngine->tryAcceptGrant(grant);
+        SchedulerGrantResult result;
+        result.header.sourceModule = "LPUTile";
+        result.header.destModule = "TensorScheduler";
+        result.header.readyTick = grant.header.readyTick;
+        result.header.tid = grant.header.tid;
+        result.header.contextId = grant.header.contextId;
+        result.header.seqNum = grant.header.seqNum;
+        result.header.debugId = grant.debugId;
+        result.attemptId = grant.attemptId;
+        result.token = grant.token;
+        result.grantClass = grant.grantClass;
+        result.status = status;
+        result.reason = status == LpuStatus::Stall ?
+            SchedulerBlockReason::EngineBusy : SchedulerBlockReason::None;
+        result.error = status == LpuStatus::Reject ?
+            LpuErrorCode::InvalidDescriptor : LpuErrorCode::None;
+        result.debugId = grant.debugId;
+        tensorScheduler->reportGrantResult(result);
+    }
+    ldstEngine->evaluate();
+    ldstEngine->commitTick();
     tensorScheduler->evaluate();
     tensorScheduler->commitTick();
 
@@ -525,6 +562,7 @@ LPUTile::processTick()
         taddrTable->hasPendingCommit() ||
         rangeScoreboard->hasPendingCommit() ||
         regGroupScoreboard->hasPendingCommit() ||
+        ldstEngine->hasSerializableLiveState() ||
         tensorScheduler->hasPendingCommit()) {
         schedule(tickEvent, clockEdge(Cycles(1)));
     }

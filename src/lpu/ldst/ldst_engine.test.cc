@@ -1,0 +1,272 @@
+#include <gtest/gtest.h>
+
+#include <cstdint>
+#include <vector>
+
+#include "base/statistics.hh"
+#include "lpu/ldst/ldst_engine.hh"
+#include "sim/root.hh"
+
+namespace gem5
+{
+
+Root *Root::_root = nullptr;
+
+} // namespace gem5
+
+namespace gem5::lpu
+{
+
+namespace
+{
+
+constexpr uint64_t TmemSize = 256 * 1024;
+
+Token
+token(uint16_t slot)
+{
+    TokenBits bits;
+    bits.engine = CompletionEngine::Ldst;
+    bits.slot = slot;
+    bits.epoch = 1;
+    return Token{encodeToken(bits)};
+}
+
+LpuReqHeader
+header(Token tok)
+{
+    LpuReqHeader hdr;
+    hdr.sourceModule = "LdstEngineTest";
+    hdr.destModule = "LdstEngine";
+    hdr.contextId = 1;
+    hdr.tid = 0;
+    hdr.seqNum = tok.bits;
+    hdr.debugId.tid = 0;
+    hdr.debugId.seqNum = tok.bits;
+    hdr.debugId.tokenBits = tok.bits;
+    return hdr;
+}
+
+LdstQueueEntry
+makeEntry(
+    Token tok, TAddr taddr, RegGroupReservation reservation,
+    LdstDirection dir)
+{
+    LdstQueueEntry entry;
+    entry.header = header(tok);
+    entry.token = tok;
+    entry.descriptorId = 0x1000;
+    entry.desc.dir = dir;
+    entry.desc.taddr = taddr;
+    entry.desc.tOffset = 0;
+    entry.desc.elemCount = 8;
+    entry.desc.dtype = LdstDType::U8;
+    entry.desc.elemStride = 1;
+    entry.vrfSchema.vbase = reservation.coverage.bits == 0x6 ? 1 : 0;
+    entry.vrfSchema.firstReg = 0;
+    entry.vrfSchema.regCount = 1;
+    entry.vrfSchema.elemCount = 8;
+    entry.vrfSchema.dtype = LdstDType::U8;
+    entry.vrfSchema.bytesPerElement = 1;
+    entry.vrfSchema.vlenBytes = 8;
+    entry.reservation = reservation;
+    return entry;
+}
+
+class LdstEngineTest : public testing::Test
+{
+  protected:
+    statistics::Group statsRoot{nullptr};
+    TAddrTable taddr{"ldst.taddr", TmemSize, &statsRoot};
+    TmemSubsystem tmem{"ldst.tmem", TmemSize, &taddr, &statsRoot};
+    RegGroupScoreboard regGroup{"ldst.reggroup", &statsRoot};
+    SimpleVrfAccess vrf{8};
+    std::vector<CompletionUpdateReq> completionUpdates;
+    LdstEngine engine{
+        "ldst.engine", tmem, regGroup,
+        [this](const CompletionUpdateReq &req) {
+            completionUpdates.push_back(req);
+            CompletionUpdateResp resp;
+            resp.status = LpuStatus::Accept;
+            resp.header.status = LpuStatus::Accept;
+            resp.debugId = req.header.debugId;
+            return resp;
+        },
+        vrf, &statsRoot};
+
+    void
+    commitControlModules()
+    {
+        taddr.evaluate();
+        taddr.commitTick();
+        regGroup.evaluate();
+        regGroup.commitTick();
+    }
+
+    TAddr
+    allocTaddr(Token tok, uint32_t bytes)
+    {
+        TAddrAllocReq req;
+        req.header = header(tok);
+        req.header.destModule = "TAddrTable";
+        req.requestWord = 0;
+        while ((32U << (req.requestWord & 0xf)) < bytes) {
+            ++req.requestWord;
+        }
+        req.allocClass = TAddrClass::Data;
+        auto resp = taddr.tryAllocAtRobHead(req);
+        EXPECT_EQ(resp.status, LpuStatus::Accept);
+        EXPECT_TRUE(resp.taddr.validBits());
+        commitControlModules();
+        return resp.taddr;
+    }
+
+    RegGroupReservation
+    acquireRegGroup(Token tok, RegGroupTensorOp op, uint8_t first_reg,
+                    uint8_t regs)
+    {
+        RegGroupAcquireReq acquire;
+        acquire.header = header(tok);
+        acquire.header.destModule = "RegGroupScoreboard";
+        acquire.acceptId = tok.bits;
+        acquire.provisionalToken = tok;
+        acquire.op = op;
+        acquire.regSpec.vbase = first_reg;
+        acquire.regSpec.elemCount = regs * 8;
+        acquire.regSpec.elemBytes = 1;
+        acquire.regSpec.vlenBytes = 8;
+        acquire.coverage.bits = ((1u << regs) - 1u) << first_reg;
+        auto acquire_resp = regGroup.tryAcquireTensor(acquire);
+        EXPECT_EQ(acquire_resp.status, LpuStatus::Accept);
+
+        RegGroupCommitAcceptReq commit;
+        commit.header = acquire.header;
+        commit.acceptId = acquire.acceptId;
+        commit.provisionalToken = tok;
+        commit.reservation = acquire_resp.reservation;
+        auto commit_resp = regGroup.commitAccept(commit);
+        EXPECT_EQ(commit_resp.status, LpuStatus::Accept);
+        commitControlModules();
+        return acquire_resp.reservation;
+    }
+
+    void
+    runTicks(unsigned cycles = 8)
+    {
+        for (unsigned i = 0; i < cycles; ++i) {
+            tmem.evaluate();
+            tmem.commitTick();
+            regGroup.evaluate();
+            regGroup.commitTick();
+            engine.evaluate();
+            engine.commitTick();
+            regGroup.evaluate();
+            regGroup.commitTick();
+        }
+    }
+
+    bool
+    sawCompletion(CompletionUpdateKind kind, LpuErrorCode error) const
+    {
+        for (const auto &update : completionUpdates) {
+            if (update.kind == kind && update.errcode == error) {
+                return true;
+            }
+        }
+        return false;
+    }
+};
+
+} // namespace
+
+TEST_F(LdstEngineTest, TldWritesVrfPayloadAndReleases)
+{
+    const auto tok = token(1);
+    const auto addr = allocTaddr(tok, 64);
+    auto reservation = acquireRegGroup(tok, RegGroupTensorOp::Tld, 0, 1);
+
+    TmemAccessReq write;
+    write.header = header(tok);
+    write.op = TmemOp::Write;
+    write.accessKind = TmemAccessKind::TstWrite;
+    write.taddr = addr;
+    write.bytes = 8;
+    write.layoutRow = tmemLinearLayoutRow();
+    write.clientId = TmemClientId::BackendUnitTest;
+    for (uint8_t i = 0; i < 8; ++i) {
+        write.writeData.data[i] = 0xa0 + i;
+    }
+    EXPECT_EQ(tmem.tryAccept(write).status, LpuStatus::Accept);
+    tmem.evaluate();
+    tmem.commitTick();
+
+    auto entry = makeEntry(tok, addr, reservation, LdstDirection::TmemToVrf);
+    EXPECT_EQ(engine.tryAccept(entry), LpuStatus::Accept);
+    runTicks();
+
+    const auto reg = vrf.regBytes(0);
+    ASSERT_EQ(reg.size(), 8);
+    for (uint8_t i = 0; i < 8; ++i) {
+        EXPECT_EQ(reg[i], 0xa0 + i);
+    }
+    EXPECT_TRUE(regGroup.activeLockSnapshot().empty());
+    EXPECT_TRUE(sawCompletion(CompletionUpdateKind::ExecDone,
+                              LpuErrorCode::None));
+    EXPECT_TRUE(sawCompletion(CompletionUpdateKind::VisDoneOk,
+                              LpuErrorCode::None));
+}
+
+TEST_F(LdstEngineTest, TstCapturesVrfOnceAndWritesTmem)
+{
+    const auto tok = token(1);
+    const auto addr = allocTaddr(tok, 64);
+    auto reservation = acquireRegGroup(tok, RegGroupTensorOp::Tst, 0, 1);
+
+    vrf.setRegBytes(0, {0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17});
+    auto entry = makeEntry(tok, addr, reservation, LdstDirection::VrfToTmem);
+    EXPECT_EQ(engine.tryAccept(entry), LpuStatus::Accept);
+    engine.evaluate();
+    engine.commitTick();
+    vrf.setRegBytes(0, {0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee});
+    runTicks();
+
+    TmemAccessReq read;
+    read.header = header(tok);
+    read.op = TmemOp::Read;
+    read.accessKind = TmemAccessKind::TldRead;
+    read.taddr = addr;
+    read.bytes = 8;
+    read.layoutRow = tmemLinearLayoutRow();
+    read.clientId = TmemClientId::BackendUnitTest;
+    EXPECT_EQ(tmem.tryAccept(read).status, LpuStatus::Accept);
+    auto resp = tmem.takeResp(TmemClientId::BackendUnitTest);
+    ASSERT_TRUE(resp.has_value());
+    for (uint8_t i = 0; i < 8; ++i) {
+        EXPECT_EQ(resp->readData.data[i], 0x10 + i);
+    }
+    EXPECT_TRUE(regGroup.activeLockSnapshot().empty());
+    EXPECT_TRUE(sawCompletion(CompletionUpdateKind::ExecDone,
+                              LpuErrorCode::None));
+    EXPECT_TRUE(sawCompletion(CompletionUpdateKind::VisDoneOk,
+                              LpuErrorCode::None));
+}
+
+TEST_F(LdstEngineTest, RuntimeTmemFaultCompletesDoneErrNoSquashPath)
+{
+    const auto tok = token(1);
+    const auto addr = allocTaddr(tok, 64);
+    auto reservation = acquireRegGroup(tok, RegGroupTensorOp::Tld, 0, 1);
+
+    auto entry = makeEntry(tok, addr, reservation, LdstDirection::TmemToVrf);
+    entry.desc.tOffset = 128;
+    EXPECT_EQ(engine.tryAccept(entry), LpuStatus::Accept);
+    runTicks();
+
+    EXPECT_TRUE(sawCompletion(CompletionUpdateKind::RuntimeErrorPendingVis,
+                              LpuErrorCode::BoundsFault));
+    EXPECT_TRUE(sawCompletion(CompletionUpdateKind::VisDoneErr,
+                              LpuErrorCode::BoundsFault));
+    EXPECT_TRUE(regGroup.activeLockSnapshot().empty());
+}
+
+} // namespace gem5::lpu
