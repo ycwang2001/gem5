@@ -19,6 +19,7 @@
 #include "lpu/state/range_scoreboard.hh"
 #include "lpu/state/reg_group_scoreboard.hh"
 #include "lpu/state/taddr_table.hh"
+#include "lpu/tcp/tcp_engine.hh"
 #include "mem/packet.hh"
 #include "sim/serialize.hh"
 #include "sim/system.hh"
@@ -136,11 +137,15 @@ LPUTile::LPUTile(const Params &p)
           name() + ".tmem_subsystem", p.tmem_size, taddrTable.get(), this)),
       vrfAccess(std::make_unique<SimpleVrfAccess>(256)),
       dmaEngine(nullptr),
+      tcpEngine(std::make_unique<TcpEngine>(
+          name() + ".tcp", *smemSubsystem, *tmemSubsystem,
+          *completionTable, this)),
       ldstEngine(std::make_unique<LdstEngine>(
           name() + ".ldst", *tmemSubsystem, *regGroupScoreboard,
           *completionTable, *vrfAccess, this)),
       tensorFrontEnd(std::make_unique<TensorFrontEnd>(
-          name() + ".tfe", *completionTable, *smemSubsystem,
+          name() + ".tfe", *completionTable, *tensorScheduler,
+          *smemSubsystem,
           p.tcp_queue_entries)),
       o3Bridge(std::make_unique<LpuO3Bridge>(*this)),
       smemBase(p.smem_base),
@@ -335,6 +340,10 @@ LPUTile::drain()
         DPRINTF(LpuDrain, "LPUTile drain waits on DMA engine\n");
         return DrainState::Draining;
     }
+    if (tcpEngine->drain() != DrainState::Drained) {
+        DPRINTF(LpuDrain, "LPUTile drain waits on TCP engine\n");
+        return DrainState::Draining;
+    }
     if (ldstEngine->drain() != DrainState::Drained) {
         DPRINTF(LpuDrain, "LPUTile drain waits on LDST engine\n");
         return DrainState::Draining;
@@ -357,6 +366,7 @@ LPUTile::drainResume()
         rangeScoreboard->hasSerializableLiveState() ||
         regGroupScoreboard->hasSerializableLiveState() ||
         dmaEngine->hasSerializableLiveState() ||
+        tcpEngine->hasSerializableLiveState() ||
         ldstEngine->hasSerializableLiveState() ||
         tensorScheduler->hasSerializableLiveState()) {
         DPRINTF(LpuDrain,
@@ -400,6 +410,7 @@ LPUTile::serialize(CheckpointOut &cp) const
     rangeScoreboard->serialize(cp);
     regGroupScoreboard->serialize(cp);
     dmaEngine->serialize(cp);
+    tcpEngine->serialize(cp);
     ldstEngine->serialize(cp);
     tensorScheduler->serialize(cp);
     tensorFrontEnd->serialize(cp);
@@ -487,6 +498,7 @@ LPUTile::unserialize(CheckpointIn &cp)
     rangeScoreboard->unserialize(cp);
     regGroupScoreboard->unserialize(cp);
     dmaEngine->unserialize(cp);
+    tcpEngine->unserialize(cp);
     ldstEngine->unserialize(cp);
     tensorScheduler->unserialize(cp);
     tensorFrontEnd->unserialize(cp);
@@ -503,6 +515,7 @@ LPUTile::scheduleTickIfNeeded()
          rangeScoreboard->hasPendingCommit() ||
          regGroupScoreboard->hasPendingCommit() ||
          dmaEngine->hasSerializableLiveState() ||
+         tcpEngine->hasSerializableLiveState() ||
          ldstEngine->hasSerializableLiveState() ||
          tensorScheduler->hasPendingCommit()) && !tickEvent.scheduled()) {
         schedule(tickEvent, clockEdge(Cycles(1)));
@@ -534,10 +547,16 @@ LPUTile::processTick()
     regGroupScoreboard->commitTick();
     auto grant = tensorScheduler->grantsForThisCycle();
     if (grant.valid && (grant.grantClass == GrantClass::DmaIssue ||
+                        grant.grantClass == GrantClass::TcpIssue ||
                         grant.grantClass == GrantClass::LdstIssue)) {
-        auto status = grant.grantClass == GrantClass::DmaIssue ?
-            dmaEngine->tryAcceptGrant(grant) :
-            ldstEngine->tryAcceptGrant(grant);
+        LpuStatus status = LpuStatus::Reject;
+        if (grant.grantClass == GrantClass::DmaIssue) {
+            status = dmaEngine->tryAcceptGrant(grant);
+        } else if (grant.grantClass == GrantClass::TcpIssue) {
+            status = tcpEngine->tryAcceptGrant(grant);
+        } else {
+            status = ldstEngine->tryAcceptGrant(grant);
+        }
         SchedulerGrantResult result;
         result.header.sourceModule = "LPUTile";
         result.header.destModule = "TensorScheduler";
@@ -559,6 +578,8 @@ LPUTile::processTick()
     }
     dmaEngine->evaluate();
     dmaEngine->commitTick();
+    tcpEngine->evaluate();
+    tcpEngine->commitTick();
     ldstEngine->evaluate();
     ldstEngine->commitTick();
     tensorScheduler->evaluate();
@@ -571,6 +592,7 @@ LPUTile::processTick()
         rangeScoreboard->hasPendingCommit() ||
         regGroupScoreboard->hasPendingCommit() ||
         dmaEngine->hasSerializableLiveState() ||
+        tcpEngine->hasSerializableLiveState() ||
         ldstEngine->hasSerializableLiveState() ||
         tensorScheduler->hasPendingCommit()) {
         schedule(tickEvent, clockEdge(Cycles(1)));

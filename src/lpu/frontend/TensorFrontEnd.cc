@@ -1,6 +1,7 @@
 #include "lpu/frontend/TensorFrontEnd.hh"
 
 #include <cassert>
+#include <algorithm>
 #include <utility>
 #include <vector>
 
@@ -8,6 +9,8 @@
 #include "base/logging.hh"
 #include "debug/LpuTFE.hh"
 #include "lpu/mem/SmemSubsystem.hh"
+#include "lpu/mem/TmemSubsystem.hh"
+#include "lpu/sched/TensorScheduler.hh"
 #include "sim/core.hh"
 
 namespace gem5::lpu
@@ -43,18 +46,161 @@ byteAt(uint32_t value, unsigned shift)
     return static_cast<uint8_t>((value >> shift) & 0xff);
 }
 
+uint16_t
+tcpBytesPerElement(uint8_t dtype)
+{
+    switch (dtype) {
+      case static_cast<uint8_t>(TcpDType::U8):
+        return 1;
+      case static_cast<uint8_t>(TcpDType::U16):
+        return 2;
+      case static_cast<uint8_t>(TcpDType::U32):
+        return 4;
+      case static_cast<uint8_t>(TcpDType::U64):
+        return 8;
+      default:
+        return 0;
+    }
+}
+
 } // namespace
 
 TensorFrontEnd::TensorFrontEnd(
     const std::string &name, CompletionTable &completion_table,
-    SmemSubsystem &smem_subsystem, uint64_t tcp_queue_entries)
+    TensorScheduler &tensor_scheduler, SmemSubsystem &smem_subsystem,
+    uint64_t tcp_queue_entries)
     : frontendName(name),
       completionTable(completion_table),
+      scheduler(tensor_scheduler),
       smem(smem_subsystem)
 {
     for (uint64_t slot = 0; slot < tcp_queue_entries; ++slot) {
         freeTcpQueueSlots.push_back(static_cast<uint16_t>(slot + 1));
     }
+}
+
+TcpQueueEntry
+TensorFrontEnd::makeTcpQueueEntry(
+    const TensorFrontEndTcpReq &req,
+    const TfeAcceptBundle &bundle) const
+{
+    const auto &parsed = bundle.descriptorSnapshot.parsed;
+    TcpQueueEntry entry;
+    entry.header = req.header;
+    entry.header.sourceModule = "TensorFrontEnd";
+    entry.header.destModule = "TensorScheduler";
+    entry.header.lifetime = PayloadLifetime::UntilTerminal;
+    entry.header.ownership = PayloadOwnership::CopiedBytes;
+    entry.header.copyMovePolicy = "copy-tcp-descriptor-snapshot";
+    entry.header.debugId = bundle.completion.debugId;
+    entry.token = bundle.completion.provisionalToken;
+    entry.descriptorId = bundle.descriptorSnapshot.descPtr;
+    entry.descriptorDigest = bundle.descriptorSnapshot.digest;
+    entry.ownership = PayloadOwnership::CopiedBytes;
+    std::copy_n(bundle.descriptorSnapshot.bytes.begin(),
+                std::min<std::size_t>(
+                    bundle.descriptorSnapshot.bytes.size(),
+                    entry.desc.rawDesc.size()),
+                entry.desc.rawDesc.begin());
+    entry.desc.dir = parsed.dir == 0 ?
+        TcpDirection::SmemToTmem : TcpDirection::TmemToSmem;
+    entry.desc.saddr = parsed.saddr;
+    entry.desc.taddr = TAddr{parsed.taddr};
+    entry.desc.tOffset = parsed.tOffset;
+    entry.desc.elemCount = parsed.elemCount;
+    entry.desc.dtype = static_cast<TcpDType>(parsed.dtype);
+    entry.desc.layoutKind = parsed.layout == 0 ?
+        LayoutKind::Normal : LayoutKind::RightRowChunkSwizzled;
+    entry.desc.swizzleMode = static_cast<SwizzleMode>(
+        (parsed.flags >> 4) & 0xf);
+    entry.desc.packetMode = entry.desc.swizzleMode == SwizzleMode::Linear ?
+        PacketMode::Linear : PacketMode::Packet256B;
+    entry.desc.packetPhaseMode = PacketPhaseMode::None;
+    entry.desc.atomSizeBytes = entry.desc.swizzleMode == SwizzleMode::Linear ?
+        1 : 16;
+    entry.desc.packMode = static_cast<TcpPackMode>(parsed.flags & 0x3);
+    entry.desc.transposeEnable = (parsed.flags & 0x8) != 0;
+    entry.desc.splitEnable = (parsed.flags & 0x4) != 0;
+    entry.desc.halfSplitOffset = parsed.halfSplitOffset;
+    entry.desc.repeatCount = parsed.repeatCount;
+    entry.desc.sStride = parsed.sStride;
+    entry.desc.smemLayoutRow = entry.desc.swizzleMode == SwizzleMode::Linear ?
+        smemLinearLayoutRow() :
+        smemPower2Xor16LayoutRow(
+            static_cast<uint16_t>(std::min<uint32_t>(
+                256, std::max<uint32_t>(16, parsed.elemCount))),
+            parsed.sStride == 0 ? 256 : parsed.sStride);
+    entry.desc.tmemLayoutRow = tmemLinearLayoutRow();
+    return entry;
+}
+
+NormalizedTensorUop
+TensorFrontEnd::makeTcpUop(
+    const TensorFrontEndTcpReq &req,
+    const TfeAcceptBundle &bundle) const
+{
+    NormalizedTensorUop uop;
+    uop.header = req.header;
+    uop.header.sourceModule = "TensorFrontEnd";
+    uop.header.destModule = "TensorScheduler";
+    uop.header.ownership = PayloadOwnership::CopiedBytes;
+    uop.header.copyMovePolicy = "copy-tcp-uop";
+    uop.header.debugId = bundle.completion.debugId;
+    uop.token = bundle.completion.provisionalToken;
+    uop.descriptorId = bundle.descriptorSnapshot.descPtr;
+    uop.uopClass = TensorUopClass::Tcp;
+    uop.preferredGrant = GrantClass::TcpIssue;
+    uop.payload = makeTcpQueueEntry(req, bundle);
+    uop.sourceRanges = bundle.completion.rangeDigest;
+    uop.destRanges = bundle.completion.rangeDigest;
+    uop.ready = true;
+    uop.debugId = bundle.completion.debugId;
+    return uop;
+}
+
+bool
+TensorFrontEnd::enqueueTcpSchedulerReservation(
+    const TensorFrontEndTcpReq &req, TfeAcceptBundle &bundle)
+{
+    SchedulerCommitAcceptReq commit_req;
+    commit_req.header = req.header;
+    commit_req.header.sourceModule = "TensorFrontEnd";
+    commit_req.header.destModule = "TensorScheduler";
+    commit_req.reservation.acceptId = bundle.tcpQueue.acceptId;
+    commit_req.reservation.provisionalToken =
+        bundle.tcpQueue.provisionalToken;
+    commit_req.reservation.queueClass = TensorUopClass::Tcp;
+    commit_req.reservation.queueSlot = bundle.tcpQueue.queueSlot;
+    commit_req.reservation.creditHeld = bundle.tcpQueue.creditHeld;
+    commit_req.reservation.state = bundle.tcpQueue.state;
+    commit_req.reservation.debugId = bundle.tcpQueue.debugId;
+    commit_req.uop = makeTcpUop(req, bundle);
+    commit_req.debugId = bundle.tcpQueue.debugId;
+    const auto commit_resp = scheduler.commitAccept(commit_req);
+    return commit_resp.status == LpuStatus::Accept;
+}
+
+bool
+TensorFrontEnd::publishTcpSchedulerReservation(
+    const TensorFrontEndTcpReq &req, const TfeAcceptBundle &bundle,
+    Token published_token)
+{
+    SchedulerReleaseAfterPublishReq publish_req;
+    publish_req.header = req.header;
+    publish_req.header.sourceModule = "TensorFrontEnd";
+    publish_req.header.destModule = "TensorScheduler";
+    publish_req.reservation.acceptId = bundle.tcpQueue.acceptId;
+    publish_req.reservation.provisionalToken =
+        bundle.tcpQueue.provisionalToken;
+    publish_req.reservation.queueClass = TensorUopClass::Tcp;
+    publish_req.reservation.queueSlot = bundle.tcpQueue.queueSlot;
+    publish_req.reservation.creditHeld = bundle.tcpQueue.creditHeld;
+    publish_req.reservation.state = bundle.tcpQueue.state;
+    publish_req.reservation.debugId = bundle.tcpQueue.debugId;
+    publish_req.publishedToken = published_token;
+    publish_req.debugId = bundle.tcpQueue.debugId;
+    return scheduler.releaseAfterTokenPublish(publish_req).status ==
+        LpuStatus::Accept;
 }
 
 TfeAcceptId
@@ -134,17 +280,27 @@ TensorFrontEnd::reserveTcpQueue(
     const CompletionReservation &reservation)
 {
     TcpQueueReservation queue_reservation;
-    queue_reservation.acceptId = reservation.acceptId;
-    queue_reservation.robKey = req.robKey;
-    queue_reservation.provisionalToken = reservation.provisionalToken;
-    if (!freeTcpQueueSlots.empty()) {
-        queue_reservation.queueSlot = freeTcpQueueSlots.front();
-        freeTcpQueueSlots.pop_front();
-        queue_reservation.creditHeld = true;
+    SchedulerQueueReserveReq reserve_req;
+    reserve_req.header = req.header;
+    reserve_req.header.sourceModule = "TensorFrontEnd";
+    reserve_req.header.destModule = "TensorScheduler";
+    reserve_req.acceptId = reservation.acceptId;
+    reserve_req.provisionalToken = reservation.provisionalToken;
+    reserve_req.queueClass = TensorUopClass::Tcp;
+    reserve_req.debugId = reservation.debugId;
+    const auto reserve_resp = scheduler.reserveQueue(reserve_req);
+    if (reserve_resp.status != LpuStatus::Accept) {
+        return queue_reservation;
     }
-    queue_reservation.state = queue_reservation.creditHeld ?
-        TfeReservationState::Reserved : TfeReservationState::None;
-    queue_reservation.debugId = reservation.debugId;
+
+    queue_reservation.acceptId = reserve_resp.reservation.acceptId;
+    queue_reservation.robKey = req.robKey;
+    queue_reservation.provisionalToken =
+        reserve_resp.reservation.provisionalToken;
+    queue_reservation.queueSlot = reserve_resp.reservation.queueSlot;
+    queue_reservation.creditHeld = reserve_resp.reservation.creditHeld;
+    queue_reservation.state = reserve_resp.reservation.state;
+    queue_reservation.debugId = reserve_resp.reservation.debugId;
     return queue_reservation;
 }
 
@@ -176,9 +332,7 @@ TensorFrontEnd::releaseTcpQueueReservation(
     reservation.creditHeld = false;
     reservation.state = TfeReservationState::None;
     reservation.queueSlot = 0;
-    if (released_slot != 0) {
-        freeTcpQueueSlots.push_back(released_slot);
-    }
+    (void)released_slot;
 }
 
 void
@@ -192,12 +346,23 @@ TensorFrontEnd::abortTcpQueueReservation(
     }
 
     const uint16_t released_slot = reservation.queueSlot;
+    SchedulerAbortAcceptReq abort_req;
+    abort_req.header.sourceModule = "TensorFrontEnd";
+    abort_req.header.destModule = "TensorScheduler";
+    abort_req.reservation.acceptId = reservation.acceptId;
+    abort_req.reservation.provisionalToken = reservation.provisionalToken;
+    abort_req.reservation.queueClass = TensorUopClass::Tcp;
+    abort_req.reservation.queueSlot = reservation.queueSlot;
+    abort_req.reservation.creditHeld = reservation.creditHeld;
+    abort_req.reservation.state = reservation.state;
+    abort_req.reservation.debugId = reservation.debugId;
+    abort_req.reason = reason;
+    abort_req.debugId = reservation.debugId;
+    scheduler.abortAccept(abort_req);
     reservation.creditHeld = false;
     reservation.state = TfeReservationState::Aborted;
     reservation.queueSlot = 0;
-    if (released_slot != 0) {
-        freeTcpQueueSlots.push_back(released_slot);
-    }
+    (void)released_slot;
     DPRINTF(LpuTFE,
             "%s aborts minimal TCP queue reservation "
             "acceptId=%llu reason=%u\n",
@@ -260,17 +425,51 @@ TensorFrontEnd::parseTcpDescriptor(
         error = LpuErrorCode::InvalidDescriptor;
         return false;
     }
-    if (parsed.elemCount == 0 || parsed.repeatCount == 0 ||
-        parsed.layout > 4 || swizzle_mode > 2 || pack_mode > 2 ||
+    const uint16_t elem_bytes = tcpBytesPerElement(parsed.dtype);
+    uint32_t source_bytes = static_cast<uint32_t>(parsed.elemCount) *
+        elem_bytes;
+    uint32_t dest_bytes = source_bytes;
+    if (pack_mode == static_cast<uint8_t>(TcpPackMode::Pack2x16To32)) {
+        source_bytes = static_cast<uint32_t>(parsed.elemCount) * 2U;
+        dest_bytes = static_cast<uint32_t>(parsed.elemCount / 2U) * 4U;
+    } else if (
+        pack_mode == static_cast<uint8_t>(TcpPackMode::Unpack32To2x16)) {
+        source_bytes = static_cast<uint32_t>(parsed.elemCount / 2U) * 4U;
+        dest_bytes = static_cast<uint32_t>(parsed.elemCount) * 2U;
+    }
+
+    if (parsed.elemCount == 0 || parsed.repeatCount != 1 ||
+        elem_bytes == 0 || parsed.layout > 1 || swizzle_mode > 2 ||
+        pack_mode > 2 || split_enable ||
         transpose_enable) {
         error = LpuErrorCode::UnsupportedShape;
         return false;
     }
-    if (!split_enable && parsed.halfSplitOffset != 0) {
+    if (pack_mode == static_cast<uint8_t>(TcpPackMode::Pack2x16To32) &&
+        (parsed.dir != 0 ||
+         parsed.dtype != static_cast<uint8_t>(TcpDType::U16) ||
+         (parsed.elemCount % 2) != 0)) {
+        error = LpuErrorCode::UnsupportedShape;
+        return false;
+    }
+    if (pack_mode == static_cast<uint8_t>(TcpPackMode::Unpack32To2x16) &&
+        (parsed.dir != 1 ||
+         parsed.dtype != static_cast<uint8_t>(TcpDType::U16) ||
+         (parsed.elemCount % 2) != 0)) {
+        error = LpuErrorCode::UnsupportedShape;
+        return false;
+    }
+    if (parsed.halfSplitOffset != 0) {
         error = LpuErrorCode::InvalidDescriptor;
         return false;
     }
-    if (!smem.containsLocal(parsed.saddr, parsed.elemCount)) {
+    if (source_bytes == 0 || source_bytes > 256 ||
+        dest_bytes == 0 || dest_bytes > 256) {
+        error = LpuErrorCode::UnsupportedShape;
+        return false;
+    }
+    const uint32_t smem_bytes = parsed.dir == 0 ? source_bytes : dest_bytes;
+    if (!smem.containsLocal(parsed.saddr, smem_bytes)) {
         error = LpuErrorCode::BoundsFault;
         return false;
     }
@@ -524,6 +723,13 @@ TensorFrontEnd::acceptTcp(const TensorFrontEndTcpReq &req)
             makeAbortReq(req, bundle, TfeReservationAbortReason::Reject));
         return reject(req, LpuErrorCode::InternalInvariant);
     }
+    if (!enqueueTcpSchedulerReservation(req, bundle)) {
+        abortTcpQueueReservation(bundle.tcpQueue,
+                                 TfeReservationAbortReason::Reject);
+        completionTable.abortAccept(
+            makeAbortReq(req, bundle, TfeReservationAbortReason::Reject));
+        return reject(req, LpuErrorCode::InternalInvariant);
+    }
 
     DPRINTF(LpuTFE,
             "%s T5 commits typed TCP queue accept bundle "
@@ -576,6 +782,9 @@ TensorFrontEnd::finalizePublishedTcp(
                 req, curTick() + 1, LpuBackpressureClass::RetryAfterTick);
         }
 
+        if (!publishTcpSchedulerReservation(req, *it, published_token)) {
+            return reject(req, LpuErrorCode::InternalInvariant);
+        }
         releaseTcpQueueReservation(it->tcpQueue, published_token);
         lastDescriptorDigest = it->descriptorSnapshot.digest;
 

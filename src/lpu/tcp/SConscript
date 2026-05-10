@@ -1,0 +1,20 @@
+# -*- mode:python -*-
+
+Import('*')
+
+Source('tcp_engine.cc')
+Source('tcp_transform.cc')
+
+GTest('tcp_engine.test', 'tcp_engine.test.cc',
+      'tcp_engine.cc', 'tcp_transform.cc',
+      '../mem/SmemSubsystem.cc', '../mem/TmemSubsystem.cc',
+      '../state/taddr_table.cc',
+      '../state/completion_table.cc',
+      '../common/LpuClockedModule.cc',
+      '../../mem/packet.cc', '../../mem/port.cc', '../../sim/bufval.cc',
+      '../../sim/port.cc',
+      '../../mem/protocol/atomic.cc', '../../mem/protocol/functional.cc',
+      '../../mem/protocol/timing.cc',
+      '../../base/statistics.cc',
+      '../../base/stats/group.cc', '../../base/stats/info.cc',
+      with_tag('gem5 serialize'))

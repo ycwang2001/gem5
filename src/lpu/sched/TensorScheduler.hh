@@ -125,8 +125,67 @@ struct DmaQueueEntry
     uint64_t descriptorDigest = 0;
 };
 
+enum class TcpDirection : uint8_t
+{
+    SmemToTmem,
+    TmemToSmem
+};
+
+enum class TcpDType : uint8_t
+{
+    U8,
+    U16,
+    U32,
+    U64
+};
+
+enum class TcpPackMode : uint8_t
+{
+    None,
+    Pack2x16To32,
+    Unpack32To2x16
+};
+
+struct TcpDescriptorSnapshot
+{
+    std::array<uint8_t, 32> rawDesc = {};
+    TcpDirection dir = TcpDirection::SmemToTmem;
+    uint32_t saddr = 0;
+    TAddr taddr;
+    uint32_t tOffset = 0;
+    uint16_t elemCount = 0;
+    TcpDType dtype = TcpDType::U8;
+    LayoutKind layoutKind = LayoutKind::Normal;
+    SwizzleMode swizzleMode = SwizzleMode::Linear;
+    PacketMode packetMode = PacketMode::Linear;
+    uint16_t atomSizeBytes = 1;
+    PacketPhaseMode packetPhaseMode = PacketPhaseMode::None;
+    TcpPackMode packMode = TcpPackMode::None;
+    bool transposeEnable = false;
+    bool splitEnable = false;
+    uint16_t halfSplitOffset = 0;
+    uint16_t repeatCount = 1;
+    uint32_t sStride = 0;
+    LayoutRow smemLayoutRow;
+    LayoutRow tmemLayoutRow;
+    LpuErrorCode acceptedFault = LpuErrorCode::None;
+};
+
 struct TcpQueueEntry
 {
+    TcpQueueEntry() = default;
+    explicit TcpQueueEntry(uint64_t digest)
+        : descriptorId(digest), descriptorDigest(digest)
+    {
+    }
+
+    LpuReqHeader header;
+    Token token;
+    DescriptorId descriptorId = 0;
+    TcpDescriptorSnapshot desc;
+    RangeDigest sourceRange = 0;
+    RangeDigest destRange = 0;
+    PayloadOwnership ownership = PayloadOwnership::CopiedBytes;
     uint64_t descriptorDigest = 0;
 };
 

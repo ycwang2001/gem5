@@ -7,6 +7,7 @@
 
 #include "lpu/common/LpuTypes.hh"
 #include "lpu/frontend/DescriptorBuffer.hh"
+#include "lpu/sched/TensorScheduler.hh"
 #include "lpu/state/completion_table.hh"
 #include "sim/serialize.hh"
 
@@ -14,6 +15,7 @@ namespace gem5::lpu
 {
 
 class SmemSubsystem;
+class TensorScheduler;
 
 struct TensorFrontEndTcpReq
 {
@@ -58,7 +60,8 @@ class TensorFrontEnd
   public:
     TensorFrontEnd(
         const std::string &name, CompletionTable &completion_table,
-        SmemSubsystem &smem_subsystem, uint64_t tcp_queue_entries);
+        TensorScheduler &tensor_scheduler, SmemSubsystem &smem_subsystem,
+        uint64_t tcp_queue_entries);
 
     TensorFrontEndAcceptResp acceptTcp(const TensorFrontEndTcpReq &req);
     TensorFrontEndAcceptResp acceptTfenceDesc(
@@ -124,6 +127,17 @@ class TensorFrontEnd
     void abortTcpQueueReservation(
         TcpQueueReservation &reservation,
         TfeReservationAbortReason reason);
+    NormalizedTensorUop makeTcpUop(
+        const TensorFrontEndTcpReq &req,
+        const TfeAcceptBundle &bundle) const;
+    TcpQueueEntry makeTcpQueueEntry(
+        const TensorFrontEndTcpReq &req,
+        const TfeAcceptBundle &bundle) const;
+    bool enqueueTcpSchedulerReservation(
+        const TensorFrontEndTcpReq &req, TfeAcceptBundle &bundle);
+    bool publishTcpSchedulerReservation(
+        const TensorFrontEndTcpReq &req,
+        const TfeAcceptBundle &bundle, Token published_token);
     LpuStatus makeTcpDescriptorSnapshot(
         const TensorFrontEndTcpReq &req, DescriptorSnapshot &snapshot,
         LpuErrorCode &error);
@@ -145,6 +159,7 @@ class TensorFrontEnd
 
     std::string frontendName;
     CompletionTable &completionTable;
+    TensorScheduler &scheduler;
     SmemSubsystem &smem;
     DescriptorBuffer descriptorBuffer;
     std::unordered_map<ContextID, uint64_t> descriptorEpochs;

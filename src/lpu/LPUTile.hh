@@ -32,6 +32,7 @@ struct RvvRegGroupConflictSummary;
 class SimpleVrfAccess;
 class TensorScheduler;
 class SmemSubsystem;
+class TcpEngine;
 class TAddrTable;
 class TensorFrontEnd;
 class TmemSubsystem;
@@ -157,6 +158,7 @@ class LPUTile : public ClockedObject
     std::unique_ptr<TmemSubsystem> tmemSubsystem;
     std::unique_ptr<SimpleVrfAccess> vrfAccess;
     std::unique_ptr<DmaEngine> dmaEngine;
+    std::unique_ptr<TcpEngine> tcpEngine;
     std::unique_ptr<LdstEngine> ldstEngine;
     std::unique_ptr<TensorFrontEnd> tensorFrontEnd;
     std::unique_ptr<LpuO3Bridge> o3Bridge;
