@@ -2519,6 +2519,143 @@ def validate_pr7_tensor_scheduler(repo_root: Path, failures) -> None:
                 )
 
 
+def validate_pr8_reg_group_scoreboard(repo_root: Path, failures) -> None:
+    required = (
+        "src/lpu/state/reg_group_scoreboard.hh",
+        "src/lpu/state/reg_group_scoreboard.cc",
+        "src/lpu/state/reg_group_scoreboard.test.cc",
+        "src/lpu/state/SConscript",
+    )
+    for rel_path in required:
+        require_file(repo_root, failures, rel_path)
+
+    state_sconscript = repo_root / "src" / "lpu" / "state" / "SConscript"
+    if state_sconscript.is_file():
+        text = read_text(state_sconscript)
+        for marker, detail in (
+            ("reg_group_scoreboard.cc", "missing RegGroupScoreboard source registration"),
+            ("GTest('reg_group_scoreboard.test'", "missing RegGroupScoreboard GTest target"),
+            ("reg_group_scoreboard.test.cc", "missing RegGroupScoreboard GTest source registration"),
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr8-evidence",
+                    "src/lpu/state/SConscript",
+                    detail,
+                )
+
+    reg_hh = repo_root / "src" / "lpu" / "state" / "reg_group_scoreboard.hh"
+    if reg_hh.is_file():
+        text = read_text(reg_hh)
+        for marker in (
+            "enum class RegGroupState",
+            "enum class RegGroupTensorOp",
+            "enum class RvvAccessKind",
+            "struct RegGroupMask",
+            "struct TensorLdstRegSpec",
+            "struct RvvRegAccessSpec",
+            "struct RegGroupReservation",
+            "struct RegGroupAcquireReq",
+            "struct RvvIssueCheckReq",
+            "struct RegGroupReleaseReq",
+            "class RegGroupScoreboard",
+            "tryAcquireTensor",
+            "commitAccept",
+            "abortAccept",
+            "checkRvvIssue",
+            "notifySourceCaptured",
+            "notifyVrfWriteVisible",
+            "releaseOnLdstVisDone",
+            "computeTensorCoverage",
+            "computeRvvCoverage",
+            "rvvIssueStallMask",
+            "rvvIssueStallLmul",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr8-evidence",
+                    "src/lpu/state/reg_group_scoreboard.hh",
+                    f"missing RegGroupScoreboard interface marker {marker}",
+                )
+
+    reg_cc = repo_root / "src" / "lpu" / "state" / "reg_group_scoreboard.cc"
+    if reg_cc.is_file():
+        text = read_text(reg_cc)
+        for marker in (
+            "RegGroupScoreboard::tryAcquireTensor",
+            "RegGroupScoreboard::commitAccept",
+            "RegGroupScoreboard::checkRvvIssue",
+            "RegGroupScoreboard::notifySourceCaptured",
+            "RegGroupScoreboard::notifyVrfWriteVisible",
+            "RegGroupScoreboard::releaseOnLdstVisDone",
+            "RegGroupScoreboard::computeTensorCoverage",
+            "RegGroupScoreboard::computeRvvCoverage",
+            "RegGroupState::PendingTensorDst",
+            "RegGroupState::PendingTensorSrc",
+            "RegGroupState::TensorSrcCaptured",
+            "vm",
+            "vlmul",
+            "reggroup_rvv_issue_stall",
+            "reggroup_source_captured",
+            "reggroup_vrf_write_visible",
+            "reggroup_release",
+            "regGroupLockCount",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr8-evidence",
+                    "src/lpu/state/reg_group_scoreboard.cc",
+                    f"missing RegGroupScoreboard behavior marker {marker}",
+                )
+
+    reg_test = repo_root / "src" / "lpu" / "state" / "reg_group_scoreboard.test.cc"
+    if reg_test.is_file():
+        text = read_text(reg_test)
+        for marker in (
+            "TensorCoverageVbaseAlignment",
+            "TensorLdstIgnoresCurrentVtype",
+            "StateTransitions",
+            "AcquireReturnsCommitReservation",
+            "LmulAndMaskConflicts",
+            "TldRvvReadAndWriteStall",
+            "TstSourceStallsUntilVisDone",
+            "TstNoImplicitV0Mask",
+            "RegGroupState::PendingTensorDst",
+            "RegGroupState::TensorSrcCaptured",
+            "vm",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr8-evidence",
+                    "src/lpu/state/reg_group_scoreboard.test.cc",
+                    f"missing RegGroupScoreboard unit-test marker {marker}",
+                )
+
+    lpu_cc = repo_root / "src" / "lpu" / "LPUTile.cc"
+    if lpu_cc.is_file():
+        text = read_text(lpu_cc)
+        for marker in (
+            "std::make_unique<RegGroupScoreboard>",
+            "regGroupScoreboard->drain()",
+            "regGroupScoreboard->hasSerializableLiveState()",
+            "regGroupScoreboard->serialize(cp)",
+            "regGroupScoreboard->unserialize(cp)",
+            "regGroupScoreboard->evaluate()",
+            "regGroupScoreboard->commitTick()",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr8-evidence",
+                    "src/lpu/LPUTile.cc",
+                    f"missing LPUTile RegGroupScoreboard hook {marker}",
+                )
+
+
 def main() -> int:
     args = parse_args()
     repo_root = args.repo_root.resolve()
@@ -2550,6 +2687,7 @@ def main() -> int:
         validate_pr6_tmem_subsystem(repo_root, failures)
         validate_pr7_range_scoreboard(repo_root, failures)
         validate_pr7_tensor_scheduler(repo_root, failures)
+        validate_pr8_reg_group_scoreboard(repo_root, failures)
         validate_no_non_pr0_claims(repo_root, failures)
     except OSError as exc:
         print(f"PR evidence: ERROR\nERROR {exc}")

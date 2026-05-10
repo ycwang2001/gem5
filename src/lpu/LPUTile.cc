@@ -10,6 +10,7 @@
 #include "lpu/sched/TensorScheduler.hh"
 #include "lpu/state/completion_table.hh"
 #include "lpu/state/range_scoreboard.hh"
+#include "lpu/state/reg_group_scoreboard.hh"
 #include "lpu/state/taddr_table.hh"
 #include "mem/packet.hh"
 #include "sim/serialize.hh"
@@ -139,6 +140,8 @@ LPUTile::LPUTile(const Params &p)
           name() + ".taddr", p.tmem_size, this)),
       rangeScoreboard(std::make_unique<RangeScoreboard>(
           name() + ".range_scoreboard", this)),
+      regGroupScoreboard(std::make_unique<RegGroupScoreboard>(
+          name() + ".reg_group_scoreboard", this)),
       tensorScheduler(std::make_unique<TensorScheduler>(
           name() + ".tensor_scheduler", p.dma_queue_entries,
           p.tcp_queue_entries, p.ldst_queue_entries, p.mma_queue_entries,
@@ -307,6 +310,10 @@ LPUTile::drain()
         DPRINTF(LpuDrain, "LPUTile drain waits on RangeScoreboard\n");
         return DrainState::Draining;
     }
+    if (regGroupScoreboard->drain() != DrainState::Drained) {
+        DPRINTF(LpuDrain, "LPUTile drain waits on RegGroupScoreboard\n");
+        return DrainState::Draining;
+    }
     if (tensorScheduler->drain() != DrainState::Drained) {
         DPRINTF(LpuDrain, "LPUTile drain waits on TensorScheduler\n");
         return DrainState::Draining;
@@ -323,6 +330,7 @@ LPUTile::drainResume()
         completionTable->hasSerializableLiveState() ||
         taddrTable->hasSerializableLiveState() ||
         rangeScoreboard->hasSerializableLiveState() ||
+        regGroupScoreboard->hasSerializableLiveState() ||
         tensorScheduler->hasSerializableLiveState()) {
         DPRINTF(LpuDrain,
                 "LPUTile drain resume reschedules restored LPU work\n");
@@ -362,6 +370,7 @@ LPUTile::serialize(CheckpointOut &cp) const
     completionTable->serialize(cp);
     taddrTable->serialize(cp);
     rangeScoreboard->serialize(cp);
+    regGroupScoreboard->serialize(cp);
     tensorScheduler->serialize(cp);
     tensorFrontEnd->serialize(cp);
     o3Bridge->serialize(cp);
@@ -441,6 +450,7 @@ LPUTile::unserialize(CheckpointIn &cp)
     completionTable->unserialize(cp);
     taddrTable->unserialize(cp);
     rangeScoreboard->unserialize(cp);
+    regGroupScoreboard->unserialize(cp);
     tensorScheduler->unserialize(cp);
     tensorFrontEnd->unserialize(cp);
     o3Bridge->unserialize(cp);
@@ -454,6 +464,7 @@ LPUTile::scheduleTickIfNeeded()
          completionTable->hasPendingCommit() ||
          taddrTable->hasPendingCommit() ||
          rangeScoreboard->hasPendingCommit() ||
+         regGroupScoreboard->hasPendingCommit() ||
          tensorScheduler->hasPendingCommit()) && !tickEvent.scheduled()) {
         schedule(tickEvent, clockEdge(Cycles(1)));
     }
@@ -480,6 +491,8 @@ LPUTile::processTick()
     completionTable->commitTick();
     rangeScoreboard->evaluate();
     rangeScoreboard->commitTick();
+    regGroupScoreboard->evaluate();
+    regGroupScoreboard->commitTick();
     tensorScheduler->evaluate();
     tensorScheduler->commitTick();
 
@@ -488,6 +501,7 @@ LPUTile::processTick()
         completionTable->hasPendingCommit() ||
         taddrTable->hasPendingCommit() ||
         rangeScoreboard->hasPendingCommit() ||
+        regGroupScoreboard->hasPendingCommit() ||
         tensorScheduler->hasPendingCommit()) {
         schedule(tickEvent, clockEdge(Cycles(1)));
     }
