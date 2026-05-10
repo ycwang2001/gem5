@@ -535,6 +535,7 @@ TmemSubsystem::tryAccept(const TmemAccessReq &req)
     resolved.layoutRow = req.layoutRow;
     resolved.writeData = req.writeData;
     resolved.clientId = req.clientId;
+    resolved.acceptedFault = req.acceptedFault;
     resolved.debugId = req.debugId;
     return tryAcceptResolved(resolved);
 }
@@ -550,9 +551,9 @@ TmemSubsystem::tryAcceptResolved(const TmemResolvedReq &req)
             LpuErrorCode::InvalidDescriptor);
     }
     if (!accessKindAllowed(req.accessKind, req.op, req.range.allocClass)) {
-        applyRejectStat(TmemRejectReason::UnsupportedAccessKind);
+        applyRejectStat(TmemRejectReason::ProtectionFault);
         return rejectAdmission(
-            req, TmemRejectReason::UnsupportedAccessKind,
+            req, TmemRejectReason::ProtectionFault,
             LpuErrorCode::ProtectionFault);
     }
     if (req.bytes == 0 || req.bytes > maxRequestBytes ||
@@ -679,7 +680,9 @@ TmemSubsystem::tryAcceptResolved(const TmemResolvedReq &req)
 
     ++stats.reqAccepts;
 
-    if (req.op == TmemOp::Read) {
+    if (req.acceptedFault != LpuErrorCode::None) {
+        enqueueResp(makeErrorResponse(req, projection));
+    } else if (req.op == TmemOp::Read) {
         enqueueResp(makeResponse(req, projection));
     } else {
         PendingWrite write;
@@ -793,6 +796,19 @@ TmemSubsystem::makeResponse(
     return resp;
 }
 
+TmemAccessResp
+TmemSubsystem::makeErrorResponse(
+    const TmemResolvedReq &req, const TmemSpanProjection &projection) const
+{
+    TmemAccessResp resp = makeResponse(req, projection);
+    resp.header.status = LpuStatus::DoneErr;
+    resp.header.error = req.acceptedFault;
+    resp.status = LpuStatus::DoneErr;
+    resp.error = req.acceptedFault;
+    resp.readData = BytePayload256{};
+    return resp;
+}
+
 void
 TmemSubsystem::commitWrite(
     const TmemResolvedReq &req, const TmemSpanProjection &projection)
@@ -826,11 +842,17 @@ TmemSubsystem::enqueueResp(TmemAccessResp &&resp)
     const auto client = clientIndex(resp.clientId);
     const auto group = resp.projection.decodedGroup;
     respFifos[client].push_back(std::move(resp));
+    const auto &queued = respFifos[client].back();
+    if (queued.status == LpuStatus::DoneErr) {
+        ++stats.respDoneErr;
+        return;
+    }
+
     ++stats.respDoneOk;
-    stats.bytesReadByClient[client] += respFifos[client].back().bytes;
-    stats.bytesByGroupDirection[group * 2] += respFifos[client].back().bytes;
-    if (respFifos[client].back().clientId == TmemClientId::MmaCFill) {
-        stats.cFillBytes += respFifos[client].back().bytes;
+    stats.bytesReadByClient[client] += queued.bytes;
+    stats.bytesByGroupDirection[group * 2] += queued.bytes;
+    if (queued.clientId == TmemClientId::MmaCFill) {
+        stats.cFillBytes += queued.bytes;
     }
 }
 

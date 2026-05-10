@@ -112,6 +112,7 @@ struct TmemAccessReq
     LayoutRow layoutRow;
     BytePayload256 writeData;
     TmemClientId clientId = TmemClientId::BackendUnitTest;
+    LpuErrorCode acceptedFault = LpuErrorCode::None;
     DebugId debugId;
 };
 
@@ -126,6 +127,7 @@ struct TmemResolvedReq
     LayoutRow layoutRow;
     BytePayload256 writeData;
     TmemClientId clientId = TmemClientId::BackendUnitTest;
+    LpuErrorCode acceptedFault = LpuErrorCode::None;
     DebugId debugId;
 };
 
@@ -305,6 +307,9 @@ class TmemSubsystem
         const LpuReqHeader &header, TmemClientId client,
         TmemStallReason reason, const DebugId &debug_id) const;
     TmemAccessResp makeResponse(
+        const TmemResolvedReq &req,
+        const TmemSpanProjection &projection) const;
+    TmemAccessResp makeErrorResponse(
         const TmemResolvedReq &req,
         const TmemSpanProjection &projection) const;
     void commitWrite(

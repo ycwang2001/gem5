@@ -455,6 +455,56 @@ TEST_F(TmemSubsystemTest, ResultCDServiceEnvelope512B)
               static_cast<uint8_t>(7 * 19 + 255 + 7));
 }
 
+TEST_F(TmemSubsystemTest, ProtectionFaultLayering)
+{
+    auto precise_fault = makeResolvedReq(
+        TmemOp::Write, resolvedRange(0, 0, DecodedGroupBytes), 0,
+        MaxRequestBytes, tmemLinearLayoutRow());
+    precise_fault.accessKind = TmemAccessKind::MmaDWrite;
+    precise_fault.clientId = TmemClientId::MmaDDrain;
+
+    auto rejected = tmem.tryAcceptResolved(precise_fault);
+    EXPECT_EQ(rejected.status, LpuStatus::Reject);
+    EXPECT_EQ(rejected.rejectReason, TmemRejectReason::ProtectionFault);
+    EXPECT_EQ(rejected.error, LpuErrorCode::ProtectionFault);
+    EXPECT_FALSE(tmem.hasPendingCommit());
+    EXPECT_FALSE(tmem.respReady(TmemClientId::MmaDDrain));
+
+    auto accepted_fault = makeResolvedReq(
+        TmemOp::Write,
+        resolvedRange(1, 0, DecodedGroupBytes, TAddrClass::Acc), 0,
+        MaxRequestBytes, tmemResultCDLinearLayoutRow());
+    accepted_fault.accessKind = TmemAccessKind::MmaDWrite;
+    accepted_fault.clientId = TmemClientId::MmaDDrain;
+    accepted_fault.acceptedFault = LpuErrorCode::ProtectionFault;
+    for (uint16_t i = 0; i < MaxRequestBytes; ++i) {
+        accepted_fault.writeData.data[i] = 0xa5;
+    }
+
+    auto admission = tmem.tryAcceptResolved(accepted_fault);
+    EXPECT_EQ(admission.status, LpuStatus::Accept);
+    EXPECT_NE(admission.token.value, 0);
+    EXPECT_TRUE(tmem.hasPendingCommit());
+    ASSERT_TRUE(tmem.respReady(TmemClientId::MmaDDrain));
+    auto resp = tmem.takeResp(TmemClientId::MmaDDrain);
+    ASSERT_TRUE(resp.has_value());
+    EXPECT_EQ(resp->status, LpuStatus::DoneErr);
+    EXPECT_EQ(resp->error, LpuErrorCode::ProtectionFault);
+    EXPECT_EQ(resp->projection.decodedGroup, 1);
+    EXPECT_EQ(resp->projection.bankMask, 0x00ff);
+    tmem.commitTick();
+    EXPECT_FALSE(tmem.hasPendingCommit());
+
+    const auto check = expectRead(
+        makeResolvedReq(TmemOp::Read,
+                        resolvedRange(1, 0, DecodedGroupBytes,
+                                      TAddrClass::Acc),
+                        0, MaxRequestBytes, tmemResultCDLinearLayoutRow()));
+    for (uint16_t i = 0; i < MaxRequestBytes; ++i) {
+        EXPECT_EQ(check.readData.data[i], 0);
+    }
+}
+
 TEST_F(TmemSubsystemSerializationTest, CheckpointRestoresStableResponseOnce)
 {
     statistics::Group sourceStatsRoot{nullptr};
