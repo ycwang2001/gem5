@@ -29,6 +29,9 @@ class LPUTile(ClockedObject):
     ldst_queue_entries = Param.Unsigned(16, "LDST queue entries")
     mma_queue_entries = Param.Unsigned(16, "MMA queue entries")
     gmem_requestor_name = Param.String("lpu.dma", "DMA requestor name")
+    max_outstanding_gmem_packets = Param.Unsigned(
+        32, "Maximum accepted GMEM timing packets per DMA engine"
+    )
     expose_tmem_as_cpu_memory = Param.Bool(
         False, "Expose TMEM as CPU-visible memory"
     )

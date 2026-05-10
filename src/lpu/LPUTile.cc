@@ -1,10 +1,13 @@
 #include "lpu/LPUTile.hh"
 
+#include <limits>
+
 #include "base/logging.hh"
 #include "cpu/o3/dyn_inst.hh"
 #include "debug/LpuDrain.hh"
 #include "debug/LpuO3.hh"
 #include "debug/LpuTrace.hh"
+#include "lpu/dma/dma_engine.hh"
 #include "lpu/frontend/TensorFrontEnd.hh"
 #include "lpu/ldst/ldst_engine.hh"
 #include "lpu/mem/SmemSubsystem.hh"
@@ -46,28 +49,6 @@ AddrRangeList
 LPUTile::CpuSidePort::getAddrRanges() const
 {
     return tile.getSmemAddrRanges();
-}
-
-LPUTile::GmemPort::GmemPort(const std::string &name)
-    : RequestPort(name)
-{
-}
-
-bool
-LPUTile::GmemPort::recvTimingResp(PacketPtr pkt)
-{
-    panic("Unexpected GMEM response for LPUTile shell: %s\n",
-          pkt->print().c_str());
-}
-
-void
-LPUTile::GmemPort::recvReqRetry()
-{
-}
-
-void
-LPUTile::GmemPort::recvRangeChange()
-{
 }
 
 LPUTile::O3Stats::O3Stats(statistics::Group *parent)
@@ -136,7 +117,6 @@ LPUTile::LPUTile(const Params &p)
     : ClockedObject(p),
       system(p.system),
       cpuSidePort(name() + ".cpu_side", *this),
-      gmemPort(name() + ".gmem"),
       tickEvent([this]{ processTick(); }, name() + ".tick"),
       completionTable(std::make_unique<CompletionTable>(
           name() + ".completion", p.completion_entries, this)),
@@ -155,6 +135,7 @@ LPUTile::LPUTile(const Params &p)
       tmemSubsystem(std::make_unique<TmemSubsystem>(
           name() + ".tmem_subsystem", p.tmem_size, taddrTable.get(), this)),
       vrfAccess(std::make_unique<SimpleVrfAccess>(256)),
+      dmaEngine(nullptr),
       ldstEngine(std::make_unique<LdstEngine>(
           name() + ".ldst", *tmemSubsystem, *regGroupScoreboard,
           *completionTable, *vrfAccess, this)),
@@ -170,6 +151,7 @@ LPUTile::LPUTile(const Params &p)
       tcpQueueEntries(p.tcp_queue_entries),
       ldstQueueEntries(p.ldst_queue_entries),
       mmaQueueEntries(p.mma_queue_entries),
+      maxOutstandingGmemPackets(p.max_outstanding_gmem_packets),
       smemProfile(p.smem_profile),
       tmemProfile(p.tmem_profile),
       functionalBackend(p.functional_backend),
@@ -185,6 +167,9 @@ LPUTile::LPUTile(const Params &p)
 {
     validateParams(p);
     gmemRequestorId = system->getRequestorId(this, gmemRequestorName);
+    dmaEngine = std::make_unique<DmaEngine>(
+        name() + ".dma", *smemSubsystem, *completionTable, gmemRequestorId,
+        static_cast<uint16_t>(maxOutstandingGmemPackets), this);
 }
 
 LPUTile::~LPUTile() = default;
@@ -226,6 +211,10 @@ LPUTile::validateParams(const Params &p) const
     fatal_if(dmaQueueEntries == 0 || tcpQueueEntries == 0 ||
              ldstQueueEntries == 0 || mmaQueueEntries == 0,
              "%s requires non-zero engine queue entries\n", name());
+    fatal_if(p.max_outstanding_gmem_packets == 0 ||
+             p.max_outstanding_gmem_packets >
+             std::numeric_limits<uint16_t>::max(),
+             "%s requires 1..65535 max_outstanding_gmem_packets\n", name());
     fatal_if(p.expose_tmem_as_cpu_memory,
              "%s does not expose TMEM as CPU memory\n", name());
     fatal_if(gmemRequestorName.empty(),
@@ -244,8 +233,8 @@ LPUTile::init()
 
     fatal_if(!cpuSidePort.isConnected(),
              "%s cpu_side port is not connected\n", name());
-    fatal_if(!gmemPort.isConnected(), "%s gmem port is not connected\n",
-             name());
+    fatal_if(!dmaEngine->getGmemPort().isConnected(),
+             "%s gmem port is not connected\n", name());
 
     cpuSidePort.sendRangeChange();
 }
@@ -264,7 +253,7 @@ LPUTile::getPort(const std::string &if_name, PortID idx)
         return cpuSidePort;
     }
     if (if_name == "gmem") {
-        return gmemPort;
+        return dmaEngine->getGmemPort();
     }
     return ClockedObject::getPort(if_name, idx);
 }
@@ -342,6 +331,10 @@ LPUTile::drain()
         DPRINTF(LpuDrain, "LPUTile drain waits on RegGroupScoreboard\n");
         return DrainState::Draining;
     }
+    if (dmaEngine->drain() != DrainState::Drained) {
+        DPRINTF(LpuDrain, "LPUTile drain waits on DMA engine\n");
+        return DrainState::Draining;
+    }
     if (ldstEngine->drain() != DrainState::Drained) {
         DPRINTF(LpuDrain, "LPUTile drain waits on LDST engine\n");
         return DrainState::Draining;
@@ -363,6 +356,7 @@ LPUTile::drainResume()
         taddrTable->hasSerializableLiveState() ||
         rangeScoreboard->hasSerializableLiveState() ||
         regGroupScoreboard->hasSerializableLiveState() ||
+        dmaEngine->hasSerializableLiveState() ||
         ldstEngine->hasSerializableLiveState() ||
         tensorScheduler->hasSerializableLiveState()) {
         DPRINTF(LpuDrain,
@@ -388,6 +382,7 @@ LPUTile::serialize(CheckpointOut &cp) const
     paramOut(cp, "tcpQueueEntries", tcpQueueEntries);
     paramOut(cp, "ldstQueueEntries", ldstQueueEntries);
     paramOut(cp, "mmaQueueEntries", mmaQueueEntries);
+    paramOut(cp, "maxOutstandingGmemPackets", maxOutstandingGmemPackets);
     paramOut(cp, "smemProfile", smemProfile);
     paramOut(cp, "tmemProfile", tmemProfile);
     paramOut(cp, "functionalBackend", functionalBackend);
@@ -404,6 +399,7 @@ LPUTile::serialize(CheckpointOut &cp) const
     taddrTable->serialize(cp);
     rangeScoreboard->serialize(cp);
     regGroupScoreboard->serialize(cp);
+    dmaEngine->serialize(cp);
     ldstEngine->serialize(cp);
     tensorScheduler->serialize(cp);
     tensorFrontEnd->serialize(cp);
@@ -422,6 +418,7 @@ LPUTile::unserialize(CheckpointIn &cp)
     uint64_t restoredTcpQueueEntries = 0;
     uint64_t restoredLdstQueueEntries = 0;
     uint64_t restoredMmaQueueEntries = 0;
+    uint64_t restoredMaxOutstandingGmemPackets = 0;
     std::string restoredSmemProfile;
     std::string restoredTmemProfile;
     std::string restoredFunctionalBackend;
@@ -443,6 +440,8 @@ LPUTile::unserialize(CheckpointIn &cp)
     paramIn(cp, "tcpQueueEntries", restoredTcpQueueEntries);
     paramIn(cp, "ldstQueueEntries", restoredLdstQueueEntries);
     paramIn(cp, "mmaQueueEntries", restoredMmaQueueEntries);
+    paramIn(cp, "maxOutstandingGmemPackets",
+            restoredMaxOutstandingGmemPackets);
     paramIn(cp, "smemProfile", restoredSmemProfile);
     paramIn(cp, "tmemProfile", restoredTmemProfile);
     paramIn(cp, "functionalBackend", restoredFunctionalBackend);
@@ -466,6 +465,8 @@ LPUTile::unserialize(CheckpointIn &cp)
              restoredTcpQueueEntries != tcpQueueEntries ||
              restoredLdstQueueEntries != ldstQueueEntries ||
              restoredMmaQueueEntries != mmaQueueEntries ||
+             restoredMaxOutstandingGmemPackets !=
+             maxOutstandingGmemPackets ||
              restoredSmemProfile != smemProfile ||
              restoredTmemProfile != tmemProfile ||
              restoredFunctionalBackend != functionalBackend ||
@@ -485,6 +486,7 @@ LPUTile::unserialize(CheckpointIn &cp)
     taddrTable->unserialize(cp);
     rangeScoreboard->unserialize(cp);
     regGroupScoreboard->unserialize(cp);
+    dmaEngine->unserialize(cp);
     ldstEngine->unserialize(cp);
     tensorScheduler->unserialize(cp);
     tensorFrontEnd->unserialize(cp);
@@ -500,6 +502,7 @@ LPUTile::scheduleTickIfNeeded()
          taddrTable->hasPendingCommit() ||
          rangeScoreboard->hasPendingCommit() ||
          regGroupScoreboard->hasPendingCommit() ||
+         dmaEngine->hasSerializableLiveState() ||
          ldstEngine->hasSerializableLiveState() ||
          tensorScheduler->hasPendingCommit()) && !tickEvent.scheduled()) {
         schedule(tickEvent, clockEdge(Cycles(1)));
@@ -530,8 +533,11 @@ LPUTile::processTick()
     regGroupScoreboard->evaluate();
     regGroupScoreboard->commitTick();
     auto grant = tensorScheduler->grantsForThisCycle();
-    if (grant.valid && grant.grantClass == GrantClass::LdstIssue) {
-        auto status = ldstEngine->tryAcceptGrant(grant);
+    if (grant.valid && (grant.grantClass == GrantClass::DmaIssue ||
+                        grant.grantClass == GrantClass::LdstIssue)) {
+        auto status = grant.grantClass == GrantClass::DmaIssue ?
+            dmaEngine->tryAcceptGrant(grant) :
+            ldstEngine->tryAcceptGrant(grant);
         SchedulerGrantResult result;
         result.header.sourceModule = "LPUTile";
         result.header.destModule = "TensorScheduler";
@@ -551,6 +557,8 @@ LPUTile::processTick()
         result.debugId = grant.debugId;
         tensorScheduler->reportGrantResult(result);
     }
+    dmaEngine->evaluate();
+    dmaEngine->commitTick();
     ldstEngine->evaluate();
     ldstEngine->commitTick();
     tensorScheduler->evaluate();
@@ -562,6 +570,7 @@ LPUTile::processTick()
         taddrTable->hasPendingCommit() ||
         rangeScoreboard->hasPendingCommit() ||
         regGroupScoreboard->hasPendingCommit() ||
+        dmaEngine->hasSerializableLiveState() ||
         ldstEngine->hasSerializableLiveState() ||
         tensorScheduler->hasPendingCommit()) {
         schedule(tickEvent, clockEdge(Cycles(1)));

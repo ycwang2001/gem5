@@ -23,6 +23,7 @@ namespace lpu
 {
 
 class CompletionTable;
+class DmaEngine;
 class LdstEngine;
 class LpuO3Bridge;
 class RangeScoreboard;
@@ -77,17 +78,6 @@ class LPUTile : public ClockedObject
 
       private:
         LPUTile &tile;
-    };
-
-    class GmemPort : public RequestPort
-    {
-      public:
-        explicit GmemPort(const std::string &name);
-
-      protected:
-        bool recvTimingResp(PacketPtr pkt) override;
-        void recvReqRetry() override;
-        void recvRangeChange() override;
     };
 
     struct O3Stats : public statistics::Group
@@ -150,14 +140,13 @@ class LPUTile : public ClockedObject
     void scheduleTickForRestoredWork();
     void processTick();
 
-    static constexpr uint32_t checkpointSchemaVersion = 2;
+    static constexpr uint32_t checkpointSchemaVersion = 3;
     static constexpr uint64_t expectedLocalBytes = 256 * 1024;
     static constexpr uint64_t smemAccessGranularity = 256;
     static constexpr uint64_t expectedCompletionEntries = 64;
 
     System *system;
     CpuSidePort cpuSidePort;
-    GmemPort gmemPort;
     EventFunctionWrapper tickEvent;
     std::unique_ptr<CompletionTable> completionTable;
     std::unique_ptr<TAddrTable> taddrTable;
@@ -167,6 +156,7 @@ class LPUTile : public ClockedObject
     std::unique_ptr<SmemSubsystem> smemSubsystem;
     std::unique_ptr<TmemSubsystem> tmemSubsystem;
     std::unique_ptr<SimpleVrfAccess> vrfAccess;
+    std::unique_ptr<DmaEngine> dmaEngine;
     std::unique_ptr<LdstEngine> ldstEngine;
     std::unique_ptr<TensorFrontEnd> tensorFrontEnd;
     std::unique_ptr<LpuO3Bridge> o3Bridge;
@@ -179,6 +169,7 @@ class LPUTile : public ClockedObject
     uint64_t tcpQueueEntries;
     uint64_t ldstQueueEntries;
     uint64_t mmaQueueEntries;
+    uint64_t maxOutstandingGmemPackets;
     std::string smemProfile;
     std::string tmemProfile;
     std::string functionalBackend;

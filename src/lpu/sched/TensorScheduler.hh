@@ -13,6 +13,7 @@
 #include "lpu/common/LpuClockedModule.hh"
 #include "lpu/common/LpuTypes.hh"
 #include "lpu/ldst/vrf_access_if.hh"
+#include "lpu/mem/SmemSubsystem.hh"
 #include "lpu/state/completion_table.hh"
 #include "lpu/state/reg_group_scoreboard.hh"
 #include "lpu/state/taddr_table.hh"
@@ -73,6 +74,54 @@ enum class SchedulerBlockReason : uint8_t
 
 struct DmaQueueEntry
 {
+    enum class Direction : uint8_t
+    {
+        GmemToSmem,
+        SmemToGmem
+    };
+
+    struct GbarTuple
+    {
+        uint16_t group = 0;
+        uint16_t member = 0;
+    };
+
+    struct IssueOrderTuple
+    {
+        uint16_t group = 0;
+        uint16_t phase = 0;
+    };
+
+    struct DescriptorSnapshot
+    {
+        std::array<uint8_t, 64> rawDescExtBytes = {};
+        Direction dir = Direction::GmemToSmem;
+        Addr gaddr = 0;
+        uint32_t saddr = 0;
+        uint16_t xCount = 0;
+        uint16_t yCount = 0;
+        uint32_t gStride = 0;
+        uint32_t sStride = 0;
+        LayoutRow layoutRow;
+        SwizzleMode swizzleMode = SwizzleMode::Linear;
+        bool gbarEnabled = false;
+        GbarTuple gbar;
+        bool issueOrderEnabled = false;
+        IssueOrderTuple issueOrder;
+        LpuErrorCode acceptedFault = LpuErrorCode::None;
+    };
+
+    DmaQueueEntry() = default;
+    explicit DmaQueueEntry(uint64_t digest)
+        : descriptorId(digest), descriptorDigest(digest)
+    {
+    }
+
+    LpuReqHeader header;
+    Token token;
+    DescriptorId descriptorId = 0;
+    DescriptorSnapshot desc;
+    PayloadOwnership ownership = PayloadOwnership::CopiedBytes;
     uint64_t descriptorDigest = 0;
 };
 
