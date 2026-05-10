@@ -367,6 +367,94 @@ TEST_F(TmemSubsystemTest, ResultSubphaseReservation)
     EXPECT_FALSE(tmem.hasPendingCommit());
 }
 
+TEST_F(TmemSubsystemTest, ResultCDServiceEnvelope512B)
+{
+    const auto acc_range =
+        resolvedRange(1, 0, DecodedGroupBytes, TAddrClass::Acc);
+
+    TmemResultSubphaseReq cfill;
+    cfill.header.sourceModule = "TmemSubsystemTest";
+    cfill.decodedGroup = 1;
+    cfill.accessKind = TmemAccessKind::MmaCRead;
+    cfill.schedulePhase = 3;
+    cfill.cycles = 8;
+    EXPECT_EQ(tmem.reserveResultSubphase(cfill).status, LpuStatus::Accept);
+
+    uint32_t cfill_bytes = 0;
+    for (uint32_t cycle = 0; cycle < 8; ++cycle) {
+        auto low = makeResolvedReq(
+            TmemOp::Read, acc_range, cycle * 512, MaxRequestBytes,
+            tmemResultCDLinearLayoutRow(3));
+        low.accessKind = TmemAccessKind::MmaCRead;
+        low.clientId = TmemClientId::MmaCFill;
+
+        auto high = low;
+        high.tOffset += MaxRequestBytes;
+
+        EXPECT_EQ(tmem.tryAcceptResolved(low).status, LpuStatus::Accept);
+        EXPECT_EQ(tmem.tryAcceptResolved(high).status, LpuStatus::Accept);
+
+        auto low_resp = tmem.takeResp(TmemClientId::MmaCFill);
+        auto high_resp = tmem.takeResp(TmemClientId::MmaCFill);
+        ASSERT_TRUE(low_resp.has_value());
+        ASSERT_TRUE(high_resp.has_value());
+        EXPECT_EQ(low_resp->projection.bankMask, 0x00ff);
+        EXPECT_EQ(high_resp->projection.bankMask, 0xff00);
+        EXPECT_EQ(low_resp->projection.schedulePhase, 3);
+        EXPECT_EQ(high_resp->projection.schedulePhase, 3);
+        cfill_bytes += low_resp->bytes + high_resp->bytes;
+
+        tmem.commitTick();
+    }
+    EXPECT_EQ(cfill_bytes, 4096);
+    EXPECT_FALSE(tmem.hasPendingCommit());
+
+    TmemResultSubphaseReq ddrain = cfill;
+    ddrain.accessKind = TmemAccessKind::MmaDWrite;
+    ddrain.schedulePhase = 4;
+    EXPECT_EQ(tmem.reserveResultSubphase(ddrain).status, LpuStatus::Accept);
+
+    uint32_t ddrain_bytes = 0;
+    for (uint32_t cycle = 0; cycle < 8; ++cycle) {
+        auto low = makeResolvedReq(
+            TmemOp::Write, acc_range, 4096 + cycle * 512, MaxRequestBytes,
+            tmemResultCDLinearLayoutRow(4));
+        low.accessKind = TmemAccessKind::MmaDWrite;
+        low.clientId = TmemClientId::MmaDDrain;
+        auto high = low;
+        high.tOffset += MaxRequestBytes;
+
+        for (uint16_t i = 0; i < MaxRequestBytes; ++i) {
+            low.writeData.data[i] =
+                static_cast<uint8_t>((cycle * 17 + i) & 0xff);
+            high.writeData.data[i] =
+                static_cast<uint8_t>((cycle * 19 + i + 7) & 0xff);
+        }
+
+        EXPECT_EQ(tmem.tryAcceptResolved(low).status, LpuStatus::Accept);
+        EXPECT_EQ(tmem.tryAcceptResolved(high).status, LpuStatus::Accept);
+        EXPECT_TRUE(tmem.hasPendingCommit());
+        ddrain_bytes += low.bytes + high.bytes;
+
+        tmem.commitTick();
+    }
+    EXPECT_EQ(ddrain_bytes, 4096);
+    EXPECT_FALSE(tmem.hasPendingCommit());
+
+    const auto low_check = expectRead(
+        makeResolvedReq(TmemOp::Read, acc_range, 4096, MaxRequestBytes,
+                        tmemResultCDLinearLayoutRow()));
+    const auto high_check = expectRead(
+        makeResolvedReq(TmemOp::Read, acc_range, 4096 + 7 * 512 + 256,
+                        MaxRequestBytes, tmemResultCDLinearLayoutRow()));
+
+    EXPECT_EQ(low_check.readData.data[0], 0);
+    EXPECT_EQ(low_check.readData.data[255], 255);
+    EXPECT_EQ(high_check.readData.data[0], static_cast<uint8_t>(7 * 19 + 7));
+    EXPECT_EQ(high_check.readData.data[255],
+              static_cast<uint8_t>(7 * 19 + 255 + 7));
+}
+
 TEST_F(TmemSubsystemSerializationTest, CheckpointRestoresStableResponseOnce)
 {
     statistics::Group sourceStatsRoot{nullptr};

@@ -2207,6 +2207,7 @@ def validate_pr6_tmem_subsystem(repo_root: Path, failures) -> None:
             "LocalBankOverlapReplay",
             "BoundsFaultNoMutation",
             "ResultSubphaseReservation",
+            "ResultCDServiceEnvelope512B",
             "CheckpointRestoresStableResponseOnce",
             "TmemReplayReason::LocalBankOverlap",
             "TmemReplayReason::ReadWriteSubphaseConflict",
