@@ -7,6 +7,7 @@
 #include "debug/LpuDrain.hh"
 #include "debug/LpuO3.hh"
 #include "debug/LpuTrace.hh"
+#include "lpu/backend/reference_functional_backend.hh"
 #include "lpu/dma/dma_engine.hh"
 #include "lpu/frontend/TensorFrontEnd.hh"
 #include "lpu/ldst/ldst_engine.hh"
@@ -137,6 +138,7 @@ LPUTile::LPUTile(const Params &p)
           name() + ".tmem_subsystem", p.tmem_size, taddrTable.get(), this)),
       vrfAccess(std::make_unique<SimpleVrfAccess>(256)),
       dmaEngine(nullptr),
+      functionalBackendImpl(std::make_unique<ReferenceFunctionalBackend>()),
       tcpEngine(std::make_unique<TcpEngine>(
           name() + ".tcp", *smemSubsystem, *tmemSubsystem,
           *completionTable, this)),
@@ -410,6 +412,7 @@ LPUTile::serialize(CheckpointOut &cp) const
     rangeScoreboard->serialize(cp);
     regGroupScoreboard->serialize(cp);
     dmaEngine->serialize(cp);
+    functionalBackendImpl->serialize(cp);
     tcpEngine->serialize(cp);
     ldstEngine->serialize(cp);
     tensorScheduler->serialize(cp);
@@ -498,6 +501,7 @@ LPUTile::unserialize(CheckpointIn &cp)
     rangeScoreboard->unserialize(cp);
     regGroupScoreboard->unserialize(cp);
     dmaEngine->unserialize(cp);
+    functionalBackendImpl->unserialize(cp);
     tcpEngine->unserialize(cp);
     ldstEngine->unserialize(cp);
     tensorScheduler->unserialize(cp);

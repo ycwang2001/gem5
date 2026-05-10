@@ -1,0 +1,14 @@
+# -*- mode:python -*-
+
+Import('*')
+
+Source('tensor_dtype.cc')
+Source('tensor_functional_backend.cc')
+Source('reference_functional_backend.cc')
+
+GTest('reference_functional_backend.test',
+      'reference_functional_backend.test.cc',
+      'tensor_dtype.cc', 'tensor_functional_backend.cc',
+      'reference_functional_backend.cc',
+      '../ldst/vrf_access_if.cc',
+      with_tag('gem5 serialize'))
