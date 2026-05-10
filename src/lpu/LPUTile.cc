@@ -1,12 +1,15 @@
 #include "lpu/LPUTile.hh"
 
 #include "base/logging.hh"
+#include "cpu/o3/dyn_inst.hh"
 #include "debug/LpuDrain.hh"
+#include "debug/LpuO3.hh"
 #include "debug/LpuTrace.hh"
 #include "lpu/frontend/TensorFrontEnd.hh"
 #include "lpu/mem/SmemSubsystem.hh"
 #include "lpu/mem/TmemSubsystem.hh"
 #include "lpu/o3/LpuO3Bridge.hh"
+#include "lpu/o3/RvvLpuIssueGuard.hh"
 #include "lpu/sched/TensorScheduler.hh"
 #include "lpu/state/completion_table.hh"
 #include "lpu/state/range_scoreboard.hh"
@@ -271,6 +274,26 @@ XtmO3Response
 LPUTile::tryExecuteAtRobHead(const XtmO3Command &cmd)
 {
     return o3Bridge->tryExecuteAtRobHead(cmd);
+}
+
+bool
+LPUTile::canIssueRvv(
+    const o3::DynInstPtr &inst, RvvRegGroupConflictSummary *why) const
+{
+    RvvLpuIssueGuard guard(*regGroupScoreboard);
+    const bool allowed = guard.canIssue(inst, why);
+    if (!allowed && why != nullptr) {
+        DPRINTF(LpuO3,
+                "RVV issue blocked by RegGroupScoreboard "
+                "[tid:%u] [sn:%llu] touched=%#x dst=%#x src=%#x "
+                "token=%#llx\n",
+                inst->threadNumber, inst->seqNum, why->touched.bits,
+                why->blockedByTensorDst.bits,
+                why->blockedByTensorSrc.bits,
+                static_cast<unsigned long long>(
+                    why->blockingToken.bits));
+    }
+    return allowed;
 }
 
 void

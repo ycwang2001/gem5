@@ -49,7 +49,10 @@
 #include "cpu/o3/fu_pool.hh"
 #include "cpu/o3/limits.hh"
 #include "debug/IQ.hh"
+#include "debug/LpuO3.hh"
 #include "enums/OpClass.hh"
+#include "lpu/LPUTile.hh"
+#include "lpu/o3/RvvLpuIssueGuard.hh"
 #include "params/BaseO3CPU.hh"
 #include "params/IQUnit.hh"
 #include "sim/core.hh"
@@ -912,6 +915,23 @@ InstructionQueue::scheduleReadyInsts()
         int idx = FUPool::NoNeedFU;
         Cycles op_latency = Cycles(1);
         ThreadID tid = issuing_inst->threadNumber;
+
+        if (cpu->lpu && issuing_inst->isVector() &&
+            !issuing_inst->isNonSpeculative()) {
+            lpu::RvvRegGroupConflictSummary conflict;
+            if (!cpu->lpu->canIssueRvv(issuing_inst, &conflict)) {
+                DPRINTF(LpuO3,
+                        "RVV issue/select stalls on RegGroupScoreboard "
+                        "PC %s [tid:%u] [sn:%llu] touched=%#x "
+                        "dst=%#x src=%#x\n",
+                        issuing_inst->pcState(), tid,
+                        issuing_inst->seqNum, conflict.touched.bits,
+                        conflict.blockedByTensorDst.bits,
+                        conflict.blockedByTensorSrc.bits);
+                ++order_it;
+                continue;
+            }
+        }
 
         IQUnit *iq = issuing_inst->iq;
         assert(iq);

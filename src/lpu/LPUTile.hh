@@ -7,6 +7,7 @@
 
 #include "base/addr_range.hh"
 #include "base/statistics.hh"
+#include "cpu/o3/dyn_inst_ptr.hh"
 #include "lpu/Xtm.hh"
 #include "mem/port.hh"
 #include "mem/tport.hh"
@@ -25,6 +26,7 @@ class CompletionTable;
 class LpuO3Bridge;
 class RangeScoreboard;
 class RegGroupScoreboard;
+struct RvvRegGroupConflictSummary;
 class TensorScheduler;
 class SmemSubsystem;
 class TAddrTable;
@@ -51,6 +53,9 @@ class LPUTile : public ClockedObject
     void serialize(CheckpointOut &cp) const override;
     void unserialize(CheckpointIn &cp) override;
     XtmO3Response tryExecuteAtRobHead(const XtmO3Command &cmd);
+    bool canIssueRvv(
+        const o3::DynInstPtr &inst,
+        RvvRegGroupConflictSummary *why = nullptr) const;
     void squashXtmYoungerThan(
         ThreadID tid, InstSeqNum seq_num, uint64_t squashed_xtm);
     void notifyXtmDynInstExecuted(ThreadID tid, InstSeqNum seq_num);

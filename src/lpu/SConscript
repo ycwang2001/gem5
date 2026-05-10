@@ -6,6 +6,7 @@ SimObject('LPUTile.py', sim_objects=['LPUTile'])
 
 Source('LPUTile.cc')
 Source('o3/LpuO3Bridge.cc')
+Source('o3/RvvLpuIssueGuard.cc')
 
 DebugFlag('LpuO3')
 DebugFlag('LpuTFE')

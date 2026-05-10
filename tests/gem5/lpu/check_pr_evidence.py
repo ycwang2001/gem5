@@ -2524,7 +2524,10 @@ def validate_pr8_reg_group_scoreboard(repo_root: Path, failures) -> None:
         "src/lpu/state/reg_group_scoreboard.hh",
         "src/lpu/state/reg_group_scoreboard.cc",
         "src/lpu/state/reg_group_scoreboard.test.cc",
+        "src/lpu/o3/RvvLpuIssueGuard.hh",
+        "src/lpu/o3/RvvLpuIssueGuard.cc",
         "src/lpu/state/SConscript",
+        "src/lpu/SConscript",
     )
     for rel_path in required:
         require_file(repo_root, failures, rel_path)
@@ -2544,6 +2547,17 @@ def validate_pr8_reg_group_scoreboard(repo_root: Path, failures) -> None:
                     "src/lpu/state/SConscript",
                     detail,
                 )
+
+    lpu_sconscript = repo_root / "src" / "lpu" / "SConscript"
+    if lpu_sconscript.is_file():
+        text = read_text(lpu_sconscript)
+        if "o3/RvvLpuIssueGuard.cc" not in text:
+            add_failure(
+                failures,
+                "pr8-evidence",
+                "src/lpu/SConscript",
+                "missing RVV issue guard source registration",
+            )
 
     reg_hh = repo_root / "src" / "lpu" / "state" / "reg_group_scoreboard.hh"
     if reg_hh.is_file():
@@ -2619,6 +2633,7 @@ def validate_pr8_reg_group_scoreboard(repo_root: Path, failures) -> None:
             "TensorLdstIgnoresCurrentVtype",
             "StateTransitions",
             "AcquireReturnsCommitReservation",
+            "SameTickTensorAcquireConflict",
             "LmulAndMaskConflicts",
             "TldRvvReadAndWriteStall",
             "TstSourceStallsUntilVisDone",
@@ -2635,6 +2650,47 @@ def validate_pr8_reg_group_scoreboard(repo_root: Path, failures) -> None:
                     f"missing RegGroupScoreboard unit-test marker {marker}",
                 )
 
+    rvv_guard_hh = repo_root / "src" / "lpu" / "o3" / "RvvLpuIssueGuard.hh"
+    if rvv_guard_hh.is_file():
+        text = read_text(rvv_guard_hh)
+        for marker in (
+            "struct RvvRegGroupConflictSummary",
+            "class RvvLpuIssueGuard",
+            "canIssue",
+            "buildAccessSpec",
+            "RegGroupScoreboard",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr8-evidence",
+                    "src/lpu/o3/RvvLpuIssueGuard.hh",
+                    f"missing RVV issue guard interface marker {marker}",
+                )
+
+    rvv_guard_cc = repo_root / "src" / "lpu" / "o3" / "RvvLpuIssueGuard.cc"
+    if rvv_guard_cc.is_file():
+        text = read_text(rvv_guard_cc)
+        for marker in (
+            "RvvLpuIssueGuard::canIssue",
+            "RvvLpuIssueGuard::buildAccessSpec",
+            "srcRegIdx",
+            "destRegIdx",
+            "VecRegClass",
+            "checkRvvIssue",
+            "RvvAccessKind::Read",
+            "RvvAccessKind::Write",
+            "vlmul",
+            "vm",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr8-evidence",
+                    "src/lpu/o3/RvvLpuIssueGuard.cc",
+                    f"missing RVV issue guard behavior marker {marker}",
+                )
+
     lpu_cc = repo_root / "src" / "lpu" / "LPUTile.cc"
     if lpu_cc.is_file():
         text = read_text(lpu_cc)
@@ -2646,6 +2702,8 @@ def validate_pr8_reg_group_scoreboard(repo_root: Path, failures) -> None:
             "regGroupScoreboard->unserialize(cp)",
             "regGroupScoreboard->evaluate()",
             "regGroupScoreboard->commitTick()",
+            "RvvLpuIssueGuard guard",
+            "guard.canIssue",
         ):
             if marker not in text:
                 add_failure(
@@ -2653,6 +2711,23 @@ def validate_pr8_reg_group_scoreboard(repo_root: Path, failures) -> None:
                     "pr8-evidence",
                     "src/lpu/LPUTile.cc",
                     f"missing LPUTile RegGroupScoreboard hook {marker}",
+                )
+
+    inst_queue_cc = repo_root / "src" / "cpu" / "o3" / "inst_queue.cc"
+    if inst_queue_cc.is_file():
+        text = read_text(inst_queue_cc)
+        for marker in (
+            "canIssueRvv",
+            "issuing_inst->isVector()",
+            "!issuing_inst->isNonSpeculative()",
+            "RVV issue/select stalls on RegGroupScoreboard",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr8-evidence",
+                    "src/cpu/o3/inst_queue.cc",
+                    f"missing O3 RVV issue hook marker {marker}",
                 )
 
 
