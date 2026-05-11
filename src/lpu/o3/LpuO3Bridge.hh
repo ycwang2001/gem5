@@ -86,6 +86,8 @@ class LpuO3Bridge
     void recordRetry(
         const XtmO3Command &cmd, XtmCommitStallReason stall_reason);
     void recordAccepted(const XtmO3Command &cmd, const XtmO3Response &resp);
+    void recordAccepted(
+        const XtmO3Command &cmd, const XtmO3Response &resp, Token token);
     void eraseRobKey(ThreadID tid, InstSeqNum seq_num);
     void scheduleOwnerTick();
     CompletionReserveReq makeReserveReq(

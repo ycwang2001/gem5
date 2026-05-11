@@ -215,8 +215,6 @@ LpuO3Bridge::acceptTcpReservationForPr2Harness(
     auto reserve_resp = owner.completionTable->reserveAccept(reserve_req);
     if (reserve_resp.status == LpuStatus::Stall) {
         scheduleOwnerTick();
-        ++owner.stats.o3.xtmRobHeadRetries;
-        ++owner.stats.o3.commitStallAccept;
         DPRINTF(LpuO3,
                 "XTM tcp waits for CompletionTable slot "
                 "[tid:%u] [sn:%llu]\n",
@@ -267,7 +265,6 @@ LpuO3Bridge::runPr2Harness(
     const XtmO3Command &cmd, Pr2HarnessMode mode)
 {
     if (mode == Pr2HarnessMode::ReturnLastDescriptorDigest) {
-        ++owner.stats.o3.xtmAccepted;
         auto response = completed(
             owner.tensorFrontEnd->lastAcceptedDescriptorDigest(), true);
         recordAccepted(cmd, response);
@@ -295,7 +292,6 @@ LpuO3Bridge::runPr2Harness(
         if (abort_resp.status != LpuStatus::Accept) {
             return syncFault(cmd, "PR2 reserve-abort harness abort failed");
         }
-        ++owner.stats.o3.xtmAccepted;
         auto response = completed(reserve_resp.reservation.provisionalToken.bits,
                                   true);
         recordAccepted(cmd, response);
@@ -362,7 +358,6 @@ LpuO3Bridge::runPr2Harness(
             }
         }
 
-        ++owner.stats.o3.xtmAccepted;
         auto response = completed(1, true);
         recordAccepted(cmd, response);
         return response;
@@ -437,7 +432,6 @@ LpuO3Bridge::runPr2Harness(
             return syncFault(cmd, "PR2 visibility-release observe failed");
         }
         owner.processTick();
-        ++owner.stats.o3.xtmAccepted;
         auto response = completed(1, true);
         recordAccepted(cmd, response);
         return response;
@@ -522,7 +516,6 @@ LpuO3Bridge::runPr2Harness(
             return syncFault(cmd, "PR2 split-release stale missing");
         }
         owner.processTick();
-        ++owner.stats.o3.xtmAccepted;
         auto response = completed(1, true);
         recordAccepted(cmd, response);
         return response;
@@ -619,7 +612,6 @@ LpuO3Bridge::runPr2Harness(
                 cmd, "PR2 foreign-release-owner stale missing");
         }
         owner.processTick();
-        ++owner.stats.o3.xtmAccepted;
         auto response = completed(1, true);
         recordAccepted(cmd, response);
         return response;
@@ -656,7 +648,6 @@ LpuO3Bridge::runPr2Harness(
                 cmd, "PR2 foreign-tid valid owner completion failed");
         }
         owner.processTick();
-        ++owner.stats.o3.xtmAccepted;
         auto response = completed(token.bits, true);
         recordAccepted(cmd, response);
         return response;
@@ -704,7 +695,6 @@ LpuO3Bridge::runPr2Harness(
         owner.processTick();
 
         pr2GuestReleaseTokenBits[cmd.tid] = release_token.bits;
-        ++owner.stats.o3.xtmAccepted;
         auto response = completed(release_token.bits, true);
         recordAccepted(cmd, response);
         return response;
@@ -730,7 +720,6 @@ LpuO3Bridge::runPr2Harness(
                 cmd, "PR2 guest visibility-release ack terminal failed");
         }
         owner.processTick();
-        ++owner.stats.o3.xtmAccepted;
         auto response = completed(1, true);
         recordAccepted(cmd, response);
         return response;
@@ -761,7 +750,6 @@ LpuO3Bridge::runPr2Harness(
             return syncFault(
                 cmd, "PR2 guest release-reuse second token failed");
         }
-        ++owner.stats.o3.xtmAccepted;
         auto response = completed(second_commit_resp.publishedToken.bits, true);
         recordAccepted(cmd, response);
         return response;
@@ -858,7 +846,6 @@ LpuO3Bridge::runPr2Harness(
                     cmd, "PR2 done-err double-observer failed");
             }
             owner.processTick();
-            ++owner.stats.o3.xtmAccepted;
             auto response = completed(expected, true);
             recordAccepted(cmd, response);
             return response;
@@ -935,7 +922,6 @@ LpuO3Bridge::runPr2Harness(
                 return syncFault(
                     cmd, "PR2 observe-then-release reuse failed");
             }
-            ++owner.stats.o3.xtmAccepted;
             auto response = completed(1, true);
             recordAccepted(cmd, response);
             return response;
@@ -1003,7 +989,6 @@ LpuO3Bridge::runPr2Harness(
                 return syncFault(
                     cmd, "PR2 done-err observe-then-release reuse failed");
             }
-            ++owner.stats.o3.xtmAccepted;
             auto response = completed(
                 static_cast<RegVal>(2) |
                 (static_cast<RegVal>(LpuErrorCode::AsyncRuntimeFault)
@@ -1079,7 +1064,6 @@ LpuO3Bridge::runPr2Harness(
                     cmd, "PR2 double-observer collapse failed");
             }
             owner.processTick();
-            ++owner.stats.o3.xtmAccepted;
             auto response = completed(1, true);
             recordAccepted(cmd, response);
             return response;
@@ -1112,7 +1096,6 @@ LpuO3Bridge::runPr2Harness(
                 return syncFault(cmd, "PR2 terr sticky harness failed");
             }
             owner.processTick();
-            ++owner.stats.o3.xtmAccepted;
             auto response = completed(token.bits, true);
             recordAccepted(cmd, response);
             return response;
@@ -1156,7 +1139,6 @@ LpuO3Bridge::runPr2Harness(
                     cmd, "PR2 foreign-context valid owner mutated");
             }
             owner.processTick();
-            ++owner.stats.o3.xtmAccepted;
             auto response = completed(1, true);
             recordAccepted(cmd, response);
             return response;
@@ -1220,7 +1202,6 @@ LpuO3Bridge::runPr2Harness(
                 return syncFault(
                     cmd, "PR2 terr owner did not follow accepted slot");
             }
-            ++owner.stats.o3.xtmAccepted;
             auto response = completed(token.bits, true);
             recordAccepted(cmd, response);
             return response;
@@ -1248,7 +1229,6 @@ LpuO3Bridge::runPr2Harness(
                 return syncFault(cmd, "PR2 twait done-ok harness failed");
             }
             owner.processTick();
-            ++owner.stats.o3.xtmAccepted;
             auto response = completed(1, true);
             recordAccepted(cmd, response);
             return response;
@@ -1282,7 +1262,6 @@ LpuO3Bridge::runPr2Harness(
                 return syncFault(cmd, "PR2 stale-after-reuse reject failed");
             }
             owner.processTick();
-            ++owner.stats.o3.xtmAccepted;
             auto response = completed(1, true);
             recordAccepted(cmd, response);
             return response;
@@ -1302,7 +1281,6 @@ LpuO3Bridge::runPr2Harness(
         break;
     }
 
-    ++owner.stats.o3.xtmAccepted;
     auto response = completed(token.bits, true);
     recordAccepted(cmd, response);
     return response;
@@ -1329,6 +1307,7 @@ LpuO3Bridge::recordRetry(
     const XtmO3Command &cmd, XtmCommitStallReason stall_reason)
 {
     auto &record = recordAttempt(cmd);
+    owner.stats.recordRobHeadRetry(cmd, stall_reason);
 
     if (record.firstReason == XtmCommitStallReason::None) {
         record.firstReason = stall_reason;
@@ -1344,8 +1323,16 @@ void
 LpuO3Bridge::recordAccepted(
     const XtmO3Command &cmd, const XtmO3Response &resp)
 {
+    recordAccepted(cmd, resp, Token{});
+}
+
+void
+LpuO3Bridge::recordAccepted(
+    const XtmO3Command &cmd, const XtmO3Response &resp, Token token)
+{
     auto &record = recordAttempt(cmd);
     record.accepted = true;
+    owner.stats.recordO3Accept(cmd, token);
     acceptedResponses[{cmd.tid, cmd.seqNum}] = resp;
 }
 
@@ -1530,7 +1517,7 @@ LpuO3Bridge::notifyDynInstExecuted(ThreadID tid, InstSeqNum seq_num)
 XtmO3Response
 LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
 {
-    ++owner.stats.o3.xtmIssued;
+    owner.stats.recordO3CommitAttempt(cmd);
 
     const RobKey key{cmd.tid, cmd.seqNum};
     if (auto cached = acceptedResponses.find(key);
@@ -1562,8 +1549,6 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
             if (alloc_resp.status == LpuStatus::Stall) {
                 const auto stall_reason = taddrStallReason(alloc_resp.header);
                 scheduleOwnerTick();
-                ++owner.stats.o3.xtmRobHeadRetries;
-                ++owner.stats.o3.commitStallAccept;
                 recordRetry(cmd, stall_reason);
                 return retryLater(stall_reason);
             }
@@ -1574,7 +1559,6 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
             }
 
             owner.processTick();
-            ++owner.stats.o3.xtmAccepted;
             DPRINTF(LpuO3,
                     "XTM talloc accepted taddr %#x [tid:%u] [sn:%llu]\n",
                     alloc_resp.taddr.bits, cmd.tid, cmd.seqNum);
@@ -1592,8 +1576,6 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
             if (tfe_resp.status == LpuStatus::Stall) {
                 const auto stall_reason = tfeStallReason(tfe_resp);
                 scheduleOwnerTick();
-                ++owner.stats.o3.xtmRobHeadRetries;
-                ++owner.stats.o3.commitStallAccept;
                 recordRetry(cmd, stall_reason);
                 return retryLater(stall_reason);
             }
@@ -1603,7 +1585,6 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
                 return syncFault(
                     cmd, "XTM tfence.desc TensorFrontEnd accept failed");
             }
-            ++owner.stats.o3.xtmAccepted;
             DPRINTF(LpuO3,
                     "XTM tfence.desc accepted by TensorFrontEnd "
                     "[tid:%u] [sn:%llu]\n",
@@ -1638,8 +1619,6 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
             if (tfe_resp.status == LpuStatus::Stall) {
                 const auto stall_reason = tfeStallReason(tfe_resp);
                 scheduleOwnerTick();
-                ++owner.stats.o3.xtmRobHeadRetries;
-                ++owner.stats.o3.commitStallAccept;
                 DPRINTF(LpuO3,
                         "XTM tcp waits for TensorFrontEnd accept bundle "
                         "[tid:%u] [sn:%llu]\n",
@@ -1660,8 +1639,6 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
             if (publish_resp.status == LpuStatus::Stall) {
                 const auto stall_reason = tfeStallReason(publish_resp);
                 scheduleOwnerTick();
-                ++owner.stats.o3.xtmRobHeadRetries;
-                ++owner.stats.o3.commitStallAccept;
                 DPRINTF(LpuO3,
                         "XTM tcp waits for TensorFrontEnd publish boundary "
                         "[tid:%u] [sn:%llu]\n",
@@ -1676,7 +1653,6 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
             }
 
             scheduleOwnerTick();
-            ++owner.stats.o3.xtmAccepted;
             DPRINTF(LpuO3,
                     "XTM tcp accepted with TensorFrontEnd token %#llx "
                     "[tid:%u] [sn:%llu]\n",
@@ -1684,7 +1660,7 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
                         publish_resp.publishedToken.bits),
                     cmd.tid, cmd.seqNum);
             auto response = completed(publish_resp.publishedToken.bits, true);
-            recordAccepted(cmd, response);
+            recordAccepted(cmd, response, publish_resp.publishedToken);
             return response;
         }
 
@@ -1697,8 +1673,6 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
 
             if (wait_resp.status == LpuStatus::Stall) {
                 owner.processTick();
-                ++owner.stats.o3.xtmRobHeadRetries;
-                ++owner.stats.o3.commitStallAccept;
                 DPRINTF(LpuO3,
                         "XTM twait retry on busy token %#llx "
                         "[tid:%u] [sn:%llu]\n",
@@ -1711,7 +1685,6 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
                 wait_resp.status == LpuStatus::DoneErr) {
                 owner.completionTable->tryRecycleObserved(wait_req.token);
                 owner.processTick();
-                ++owner.stats.o3.xtmAccepted;
                 auto response = completed();
                 recordAccepted(cmd, response);
                 return response;
@@ -1737,7 +1710,6 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
                     owner.completionTable->tryRecycleObserved(query_req.token);
                 }
                 owner.processTick();
-                ++owner.stats.o3.xtmAccepted;
                 auto response = completed(tqueryStatusWord(query_resp), true);
                 recordAccepted(cmd, response);
                 return response;
@@ -1770,8 +1742,6 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
             if (free_resp.status == LpuStatus::Stall) {
                 const auto stall_reason = taddrStallReason(free_resp.header);
                 scheduleOwnerTick();
-                ++owner.stats.o3.xtmRobHeadRetries;
-                ++owner.stats.o3.commitStallAccept;
                 recordRetry(cmd, stall_reason);
                 return retryLater(stall_reason);
             }
@@ -1782,7 +1752,6 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
             }
 
             owner.processTick();
-            ++owner.stats.o3.xtmAccepted;
             DPRINTF(LpuO3,
                     "XTM tfree accepted taddr %#llx [tid:%u] [sn:%llu]\n",
                     static_cast<unsigned long long>(cmd.rs1),

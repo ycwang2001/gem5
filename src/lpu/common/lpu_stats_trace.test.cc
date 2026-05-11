@@ -56,6 +56,8 @@ TEST(LpuStatsRootTest, RequiredCountersCanBeRecorded)
     stats.recordO3CommitAttempt(cmd);
     stats.recordRobHeadRetry(
         cmd, XtmCommitStallReason::CompletionSlotUnavailable);
+    stats.recordRobHeadRetry(
+        cmd, XtmCommitStallReason::TokenBusy);
     stats.recordO3Accept(cmd, Token{encodeToken(
         TokenBits{CompletionEngine::Tcp, 1, 1, 0, 0})});
     stats.recordSyncReject(cmd);
@@ -88,7 +90,9 @@ TEST(LpuStatsRootTest, RequiredCountersCanBeRecorded)
     stats.recordAsyncFault(LpuAsyncFaultModule::Tcp);
 
     EXPECT_EQ(stats.o3.xtmIssued.value(), 1);
-    EXPECT_EQ(stats.o3.xtmRobHeadRetries.value(), 1);
+    EXPECT_EQ(stats.o3.xtmRobHeadRetries.value(), 2);
+    EXPECT_EQ(stats.o3.commitStallAccept.value(), 1);
+    EXPECT_EQ(stats.o3.commitStallTwait.value(), 1);
     EXPECT_EQ(stats.o3.xtmAccepted.value(), 1);
     EXPECT_EQ(stats.o3.tokenAllocAtAccept.value(), 1);
     EXPECT_EQ(stats.o3.xtmSquashedBeforeAccept.value(), 1);
