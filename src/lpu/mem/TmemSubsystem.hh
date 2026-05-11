@@ -11,6 +11,7 @@
 #include "base/statistics.hh"
 #include "base/types.hh"
 #include "lpu/common/LpuTypes.hh"
+#include "lpu/common/lpu_stats.hh"
 #include "lpu/mem/SmemSubsystem.hh"
 #include "lpu/state/taddr_table.hh"
 #include "lpu/state/token.hh"
@@ -219,6 +220,7 @@ class TmemSubsystem
     TmemAdmission tryAccept(const TmemAccessReq &req);
     TmemAdmission tryAcceptResolved(const TmemResolvedReq &req);
     TmemAdmission reserveResultSubphase(const TmemResultSubphaseReq &req);
+    void setSharedStats(LpuStatsRoot *stats_root);
     bool respReady(TmemClientId client) const;
     std::optional<TmemAccessResp> takeResp(TmemClientId client);
 
@@ -319,6 +321,8 @@ class TmemSubsystem
     void applyRejectStat(TmemRejectReason reason);
     void applyReplayStat(TmemReplayReason reason);
     void applyStallStat(TmemStallReason reason);
+    void recordSharedAdmission(
+        const TmemResolvedReq &req, LpuStatus status, uint16_t reason);
 
     std::string subsystemName;
     uint64_t tmemSize = 0;
@@ -331,6 +335,7 @@ class TmemSubsystem
     uint64_t nextToken = 1;
     uint64_t traceSeq = 0;
     TmemStats stats;
+    LpuStatsRoot *sharedStats = nullptr;
 };
 
 } // namespace gem5::lpu

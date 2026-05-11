@@ -191,7 +191,7 @@ smemChunkPhase12LayoutRow(uint16_t row_bytes, uint32_t row_stride)
 }
 
 SmemSubsystem::SmemStats::SmemStats(statistics::Group *parent)
-    : statistics::Group(parent, "smem"),
+    : statistics::Group(parent, "smemLocal"),
       ADD_STAT(reqAccepts, statistics::units::Count::get(),
                "Accepted SMEM SRAM requests"),
       reqRejectsByReason(this, "reqRejectsByReason",
@@ -303,6 +303,12 @@ AddrRange
 SmemSubsystem::addrRange() const
 {
     return RangeSize(smemBase, smemSize);
+}
+
+void
+SmemSubsystem::setSharedStats(LpuStatsRoot *stats_root)
+{
+    sharedStats = stats_root;
 }
 
 bool
@@ -546,6 +552,18 @@ SmemSubsystem::applyStallStat(SramStallReason reason)
 }
 
 void
+SmemSubsystem::recordSharedAdmission(
+    const SramPortReq &req, LpuStatus status, uint16_t reason)
+{
+    if (sharedStats == nullptr) {
+        return;
+    }
+    sharedStats->recordSramAdmission(
+        LpuSramSpace::Smem, static_cast<uint16_t>(req.clientId), status,
+        reason, req.bytes);
+}
+
+void
 SmemSubsystem::commitCpuSynchronousWrite()
 {
     fatal_if(!pendingWrite.valid,
@@ -563,6 +581,9 @@ SmemSubsystem::tryAcceptInternal(const SramPortReq &req)
     if (req.bytes == 0 || req.bytes > maxRequestBytes ||
         !layoutSupported(req.layoutRow)) {
         applyRejectStat(SramRejectReason::LayoutInvalid);
+        recordSharedAdmission(
+            req, LpuStatus::Reject,
+            static_cast<uint16_t>(SramRejectReason::LayoutInvalid));
         DPRINTF(LpuSMEM,
                 "%s rejects SMEM request layout/shape client=%s addr=%#llx "
                 "bytes=%u reason=%s\n",
@@ -576,6 +597,9 @@ SmemSubsystem::tryAcceptInternal(const SramPortReq &req)
 
     if (!projectRequest(req, projection)) {
         applyRejectStat(SramRejectReason::BoundsFault);
+        recordSharedAdmission(
+            req, LpuStatus::Reject,
+            static_cast<uint16_t>(SramRejectReason::BoundsFault));
         DPRINTF(LpuSMEM,
                 "%s rejects SMEM request projection client=%s addr=%#llx "
                 "bytes=%u reason=%s\n",
@@ -589,6 +613,10 @@ SmemSubsystem::tryAcceptInternal(const SramPortReq &req)
     if (acceptedBankGroupMaskThisTick &
         (1 << projection.homeBankGroupId)) {
         applyReplayStat(SramReplayReason::SameCycleSameBankGroup);
+        recordSharedAdmission(
+            req, LpuStatus::Replay,
+            static_cast<uint16_t>(
+                SramReplayReason::SameCycleSameBankGroup));
         SramAdmission admission;
         admission.header.sourceModule = "SmemSubsystem";
         admission.header.destModule = req.header.sourceModule;
@@ -611,6 +639,10 @@ SmemSubsystem::tryAcceptInternal(const SramPortReq &req)
 
     if (pendingWrite.valid && req.op == SramOp::Write) {
         applyStallStat(SramStallReason::IngressWindowClosed);
+        recordSharedAdmission(
+            req, LpuStatus::Stall,
+            static_cast<uint16_t>(
+                SramStallReason::IngressWindowClosed));
         SramAdmission admission;
         admission.header.sourceModule = "SmemSubsystem";
         admission.header.destModule = req.header.sourceModule;
@@ -622,6 +654,12 @@ SmemSubsystem::tryAcceptInternal(const SramPortReq &req)
         admission.status = LpuStatus::Stall;
         admission.stallReason = SramStallReason::IngressWindowClosed;
         admission.debugId = req.debugId;
+        DPRINTF(LpuSMEM,
+                "%s stalls SMEM request client=%s addr=%#llx bytes=%u "
+                "reason=%s\n",
+                subsystemName.c_str(), clientName(req.clientId),
+                static_cast<unsigned long long>(req.addr), req.bytes,
+                stallReasonName(admission.stallReason));
         return admission;
     }
 
@@ -640,6 +678,9 @@ SmemSubsystem::tryAcceptInternal(const SramPortReq &req)
     admission.debugId = req.debugId;
 
     ++stats.reqAccepts;
+    recordSharedAdmission(
+        req, LpuStatus::Accept,
+        static_cast<uint16_t>(SramRejectReason::None));
     if (projection.peakClean) {
         ++stats.peakCleanAccepts;
     } else {

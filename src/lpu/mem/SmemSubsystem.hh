@@ -13,6 +13,7 @@
 #include "base/addr_range.hh"
 #include "base/types.hh"
 #include "lpu/common/LpuTypes.hh"
+#include "lpu/common/lpu_stats.hh"
 #include "mem/packet.hh"
 #include "sim/drain.hh"
 #include "sim/serialize.hh"
@@ -208,6 +209,7 @@ class SmemSubsystem
     Tick accessCpuPacket(PacketPtr pkt);
     void accessFunctional(PacketPtr pkt);
     SramAdmission tryAcceptInternal(const SramPortReq &req);
+    void setSharedStats(LpuStatsRoot *stats_root);
     bool respReady(SramClientId client) const;
     std::optional<SramPortResp> takeResp(SramClientId client);
     LpuStatus readDescriptor(
@@ -295,6 +297,8 @@ class SmemSubsystem
     void applyRejectStat(SramRejectReason reason);
     void applyReplayStat(SramReplayReason reason);
     void applyStallStat(SramStallReason reason);
+    void recordSharedAdmission(
+        const SramPortReq &req, LpuStatus status, uint16_t reason);
     uint64_t clientIndex(SramClientId client) const;
 
     std::string subsystemName;
@@ -307,6 +311,7 @@ class SmemSubsystem
     uint8_t acceptedBankGroupMaskThisTick = 0;
     uint64_t traceSeq = 0;
     SmemStats stats;
+    LpuStatsRoot *sharedStats = nullptr;
 };
 
 } // namespace gem5::lpu

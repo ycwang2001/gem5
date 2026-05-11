@@ -7,6 +7,7 @@
 
 #include "base/gtest/serialization_fixture.hh"
 #include "base/statistics.hh"
+#include "lpu/common/lpu_stats.hh"
 #include "lpu/mem/TmemSubsystem.hh"
 #include "sim/root.hh"
 #include "sim/serialize.hh"
@@ -260,6 +261,75 @@ TEST_F(TmemSubsystemTest, DualLaneDirectionMismatchReplay)
               TmemReplayReason::ReadWriteSubphaseConflict);
     tmem.takeResp(TmemClientId::BackendUnitTest);
     tmem.commitTick();
+}
+
+TEST(TmemSubsystemSharedStatsTest, RecordsAdmissionStatusBytesAndDualLane)
+{
+    statistics::Group stats_root{nullptr};
+    LpuStatsRoot shared_stats{&stats_root};
+    TmemSubsystem tmem{"tmem_shared_stats.test", TmemSize, nullptr,
+                       &stats_root};
+    tmem.setSharedStats(&shared_stats);
+
+    const auto range = resolvedRange(0, 0, DecodedGroupBytes);
+    auto low = makeResolvedReq(
+        TmemOp::Read, range, 0, MaxRequestBytes, tmemLinearLayoutRow());
+    auto high = makeResolvedReq(
+        TmemOp::Read, range, 256, MaxRequestBytes, tmemLinearLayoutRow());
+
+    auto admission = tmem.tryAcceptResolved(low);
+    EXPECT_EQ(admission.status, LpuStatus::Accept);
+    admission = tmem.tryAcceptResolved(high);
+    EXPECT_EQ(admission.status, LpuStatus::Accept);
+    EXPECT_EQ(shared_stats.tmem.bytesByClient[
+                  static_cast<unsigned>(TmemClientId::BackendUnitTest)]
+                  .value(),
+              512);
+
+    auto low_resp = tmem.takeResp(TmemClientId::BackendUnitTest);
+    auto high_resp = tmem.takeResp(TmemClientId::BackendUnitTest);
+    EXPECT_TRUE(low_resp.has_value());
+    EXPECT_TRUE(high_resp.has_value());
+    tmem.commitTick();
+    EXPECT_EQ(shared_stats.tmem.dualLaneGrants.value(), 1);
+
+    auto first = makeResolvedReq(
+        TmemOp::Read, range, 0, MaxRequestBytes, tmemLinearLayoutRow(0));
+    auto wrong_phase = makeResolvedReq(
+        TmemOp::Read, range, 256, MaxRequestBytes, tmemLinearLayoutRow(1));
+    admission = tmem.tryAcceptResolved(first);
+    EXPECT_EQ(admission.status, LpuStatus::Accept);
+    admission = tmem.tryAcceptResolved(wrong_phase);
+    EXPECT_EQ(admission.status, LpuStatus::Replay);
+    EXPECT_EQ(shared_stats.tmem.replayByReason[
+                  static_cast<unsigned>(
+                      TmemReplayReason::SchedulePhaseMismatch)]
+                  .value(),
+              1);
+    tmem.takeResp(TmemClientId::BackendUnitTest);
+    tmem.commitTick();
+
+    auto bounds = makeResolvedReq(
+        TmemOp::Read, resolvedRange(0, 0, 64), 48, 32,
+        tmemLinearLayoutRow());
+    admission = tmem.tryAcceptResolved(bounds);
+    EXPECT_EQ(admission.status, LpuStatus::Reject);
+    EXPECT_EQ(shared_stats.tmem.rejectByReason[
+                  static_cast<unsigned>(TmemRejectReason::BoundsFault)]
+                  .value(),
+              1);
+
+    TmemAccessReq unresolved;
+    unresolved.header.sourceModule = "TmemSubsystemSharedStatsTest";
+    unresolved.clientId = TmemClientId::BackendUnitTest;
+    unresolved.bytes = 16;
+    unresolved.layoutRow = tmemLinearLayoutRow();
+    admission = tmem.tryAccept(unresolved);
+    EXPECT_EQ(admission.status, LpuStatus::Stall);
+    EXPECT_EQ(shared_stats.tmem.stallByReason[
+                  static_cast<unsigned>(TmemStallReason::TaddrLookupBusy)]
+                  .value(),
+              1);
 }
 
 TEST_F(TmemSubsystemTest, DualLaneSchedulePhaseMismatchReplay)

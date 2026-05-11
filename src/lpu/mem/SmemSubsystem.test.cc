@@ -7,6 +7,7 @@
 
 #include "base/statistics.hh"
 #include "base/gtest/serialization_fixture.hh"
+#include "lpu/common/lpu_stats.hh"
 #include "lpu/mem/SmemSubsystem.hh"
 #include "sim/root.hh"
 #include "sim/serialize.hh"
@@ -232,6 +233,63 @@ TEST_F(SmemSubsystemTest, SameBankGroupReplay)
     auto resp = smem.takeResp(SramClientId::BackendUnitTest);
     EXPECT_TRUE(resp.has_value());
     EXPECT_FALSE(smem.respReady(SramClientId::BackendUnitTest));
+    smem.commitTick();
+}
+
+TEST(SmemSubsystemSharedStatsTest, RecordsAdmissionStatusBytesAndReasons)
+{
+    statistics::Group stats_root{nullptr};
+    LpuStatsRoot shared_stats{&stats_root};
+    SmemSubsystem smem{"smem_shared_stats.test", SmemBase, SmemSize,
+                       &stats_root};
+    smem.setSharedStats(&shared_stats);
+
+    auto read = makeReq(SramOp::Read, 0, 16, smemLinearLayoutRow());
+    auto admission = smem.tryAcceptInternal(read);
+    EXPECT_EQ(admission.status, LpuStatus::Accept);
+    EXPECT_EQ(shared_stats.smem.bytesByClient[
+                  static_cast<unsigned>(SramClientId::BackendUnitTest)]
+                  .value(),
+              16);
+
+    auto replay = makeReq(SramOp::Read, 16, 16, smemLinearLayoutRow());
+    admission = smem.tryAcceptInternal(replay);
+    EXPECT_EQ(admission.status, LpuStatus::Replay);
+    EXPECT_EQ(shared_stats.smem.replayByReason[
+                  static_cast<unsigned>(
+                      SramReplayReason::SameCycleSameBankGroup)]
+                  .value(),
+              1);
+
+    auto resp = smem.takeResp(SramClientId::BackendUnitTest);
+    EXPECT_TRUE(resp.has_value());
+    smem.commitTick();
+
+    auto invalid = makeReq(SramOp::Read, 0, 16, LayoutRow{});
+    admission = smem.tryAcceptInternal(invalid);
+    EXPECT_EQ(admission.status, LpuStatus::Reject);
+    EXPECT_EQ(shared_stats.smem.rejectByReason[
+                  static_cast<unsigned>(SramRejectReason::LayoutInvalid)]
+                  .value(),
+              1);
+
+    auto write = makeReq(SramOp::Write, 0, 16, smemLinearLayoutRow());
+    admission = smem.tryAcceptInternal(write);
+    EXPECT_EQ(admission.status, LpuStatus::Accept);
+    auto stalled_write = makeReq(
+        SramOp::Write, BankGroupBytes, 16, smemLinearLayoutRow());
+    admission = smem.tryAcceptInternal(stalled_write);
+    EXPECT_EQ(admission.status, LpuStatus::Stall);
+    EXPECT_EQ(shared_stats.smem.stallByReason[
+                  static_cast<unsigned>(
+                      SramStallReason::IngressWindowClosed)]
+                  .value(),
+              1);
+
+    EXPECT_EQ(shared_stats.smem.bytesByClient[
+                  static_cast<unsigned>(SramClientId::BackendUnitTest)]
+                  .value(),
+              80);
     smem.commitTick();
 }
 

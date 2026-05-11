@@ -135,7 +135,7 @@ tmemResultCDLinearLayoutRow(uint8_t schedule_phase)
 }
 
 TmemSubsystem::TmemStats::TmemStats(statistics::Group *parent)
-    : statistics::Group(parent, "tmem"),
+    : statistics::Group(parent, "tmemLocal"),
       ADD_STAT(reqAccepts, statistics::units::Count::get(),
                "Accepted TMEM requests and reservations"),
       reqRejectsByReason(this, "reqRejectsByReason",
@@ -272,6 +272,12 @@ TmemSubsystem::containsNormalized(Addr normalized_addr, uint64_t size) const
 {
     return size != 0 && normalized_addr <= tmemSize &&
         size <= tmemSize - normalized_addr;
+}
+
+void
+TmemSubsystem::setSharedStats(LpuStatsRoot *stats_root)
+{
+    sharedStats = stats_root;
 }
 
 uint64_t
@@ -417,6 +423,18 @@ TmemSubsystem::applyStallStat(TmemStallReason reason)
     stats.reqStallsByReason[static_cast<unsigned>(reason)]++;
 }
 
+void
+TmemSubsystem::recordSharedAdmission(
+    const TmemResolvedReq &req, LpuStatus status, uint16_t reason)
+{
+    if (sharedStats == nullptr) {
+        return;
+    }
+    sharedStats->recordSramAdmission(
+        LpuSramSpace::Tmem, static_cast<uint16_t>(req.clientId), status,
+        reason, req.bytes);
+}
+
 TmemAdmission
 TmemSubsystem::rejectAdmission(
     const TmemResolvedReq &req, TmemRejectReason reason,
@@ -482,6 +500,13 @@ TmemSubsystem::tryAccept(const TmemAccessReq &req)
 {
     if (taddrTable == nullptr) {
         applyStallStat(TmemStallReason::TaddrLookupBusy);
+        TmemResolvedReq marker;
+        marker.header = req.header;
+        marker.clientId = req.clientId;
+        marker.bytes = req.bytes;
+        recordSharedAdmission(
+            marker, LpuStatus::Stall,
+            static_cast<uint16_t>(TmemStallReason::TaddrLookupBusy));
         return stallAdmission(
             req.header, req.clientId, TmemStallReason::TaddrLookupBusy,
             req.debugId);
@@ -501,6 +526,7 @@ TmemSubsystem::tryAccept(const TmemAccessReq &req)
         TmemResolvedReq rejected;
         rejected.header = req.header;
         rejected.clientId = req.clientId;
+        rejected.bytes = req.bytes;
         rejected.debugId = req.debugId;
 
         TmemRejectReason reason = TmemRejectReason::InternalInvariant;
@@ -512,6 +538,8 @@ TmemSubsystem::tryAccept(const TmemAccessReq &req)
             reason = TmemRejectReason::ProtectionFault;
         }
         applyRejectStat(reason);
+        recordSharedAdmission(
+            rejected, LpuStatus::Reject, static_cast<uint16_t>(reason));
         return rejectAdmission(rejected, reason, lookup_resp.error);
     }
 
@@ -546,12 +574,18 @@ TmemSubsystem::tryAcceptResolved(const TmemResolvedReq &req)
     if (req.range.allocClass != TAddrClass::Data &&
         req.range.allocClass != TAddrClass::Acc) {
         applyRejectStat(TmemRejectReason::UnsupportedClass);
+        recordSharedAdmission(
+            req, LpuStatus::Reject,
+            static_cast<uint16_t>(TmemRejectReason::UnsupportedClass));
         return rejectAdmission(
             req, TmemRejectReason::UnsupportedClass,
             LpuErrorCode::InvalidDescriptor);
     }
     if (!accessKindAllowed(req.accessKind, req.op, req.range.allocClass)) {
         applyRejectStat(TmemRejectReason::ProtectionFault);
+        recordSharedAdmission(
+            req, LpuStatus::Reject,
+            static_cast<uint16_t>(TmemRejectReason::ProtectionFault));
         return rejectAdmission(
             req, TmemRejectReason::ProtectionFault,
             LpuErrorCode::ProtectionFault);
@@ -559,6 +593,9 @@ TmemSubsystem::tryAcceptResolved(const TmemResolvedReq &req)
     if (req.bytes == 0 || req.bytes > maxRequestBytes ||
         !layoutSupported(req.layoutRow)) {
         applyRejectStat(TmemRejectReason::LayoutInvalid);
+        recordSharedAdmission(
+            req, LpuStatus::Reject,
+            static_cast<uint16_t>(TmemRejectReason::LayoutInvalid));
         return rejectAdmission(
             req, TmemRejectReason::LayoutInvalid,
             LpuErrorCode::InvalidDescriptor);
@@ -568,6 +605,9 @@ TmemSubsystem::tryAcceptResolved(const TmemResolvedReq &req)
         static_cast<uint64_t>(req.tOffset) + req.bytes;
     if (access_end < req.tOffset || access_end > req.range.sizeBytes) {
         applyRejectStat(TmemRejectReason::BoundsFault);
+        recordSharedAdmission(
+            req, LpuStatus::Reject,
+            static_cast<uint16_t>(TmemRejectReason::BoundsFault));
         return rejectAdmission(
             req, TmemRejectReason::BoundsFault, LpuErrorCode::BoundsFault);
     }
@@ -578,6 +618,9 @@ TmemSubsystem::tryAcceptResolved(const TmemResolvedReq &req)
     if (range_base > tmemSize || req.tOffset > tmemSize ||
         range_base > std::numeric_limits<uint64_t>::max() - req.tOffset) {
         applyRejectStat(TmemRejectReason::BoundsFault);
+        recordSharedAdmission(
+            req, LpuStatus::Reject,
+            static_cast<uint16_t>(TmemRejectReason::BoundsFault));
         return rejectAdmission(
             req, TmemRejectReason::BoundsFault, LpuErrorCode::BoundsFault);
     }
@@ -585,6 +628,9 @@ TmemSubsystem::tryAcceptResolved(const TmemResolvedReq &req)
     const Addr normalized_base = range_base + req.tOffset;
     if (!containsNormalized(normalized_base, req.bytes)) {
         applyRejectStat(TmemRejectReason::BoundsFault);
+        recordSharedAdmission(
+            req, LpuStatus::Reject,
+            static_cast<uint16_t>(TmemRejectReason::BoundsFault));
         return rejectAdmission(
             req, TmemRejectReason::BoundsFault, LpuErrorCode::BoundsFault);
     }
@@ -593,12 +639,18 @@ TmemSubsystem::tryAcceptResolved(const TmemResolvedReq &req)
     if (!projectRequest(
             normalized_base, req.layoutRow, req.bytes, projection)) {
         applyRejectStat(TmemRejectReason::BoundsFault);
+        recordSharedAdmission(
+            req, LpuStatus::Reject,
+            static_cast<uint16_t>(TmemRejectReason::BoundsFault));
         return rejectAdmission(
             req, TmemRejectReason::BoundsFault, LpuErrorCode::BoundsFault);
     }
 
     if (projection.decodedGroup >= decodedGroups) {
         applyRejectStat(TmemRejectReason::InternalInvariant);
+        recordSharedAdmission(
+            req, LpuStatus::Reject,
+            static_cast<uint16_t>(TmemRejectReason::InternalInvariant));
         return rejectAdmission(
             req, TmemRejectReason::InternalInvariant,
             LpuErrorCode::InternalInvariant);
@@ -609,6 +661,9 @@ TmemSubsystem::tryAcceptResolved(const TmemResolvedReq &req)
         (subphase.op != req.op ||
          subphase.schedulePhase != projection.schedulePhase)) {
         applyReplayStat(TmemReplayReason::ResultSubphaseBusy);
+        recordSharedAdmission(
+            req, LpuStatus::Replay,
+            static_cast<uint16_t>(TmemReplayReason::ResultSubphaseBusy));
         DPRINTF(LpuTMEM,
                 "%s replays TMEM request client=%s reason=%s\n",
                 subsystemName.c_str(), clientName(req.clientId),
@@ -620,6 +675,10 @@ TmemSubsystem::tryAcceptResolved(const TmemResolvedReq &req)
     if (grant.valid) {
         if (!projection.peakClean || grant.acceptedCount >= 2) {
             applyReplayStat(TmemReplayReason::SameDecodedGroupConflict);
+            recordSharedAdmission(
+                req, LpuStatus::Replay,
+                static_cast<uint16_t>(
+                    TmemReplayReason::SameDecodedGroupConflict));
             DPRINTF(LpuTMEM,
                     "%s replays TMEM request client=%s reason=%s\n",
                     subsystemName.c_str(), clientName(req.clientId),
@@ -630,6 +689,10 @@ TmemSubsystem::tryAcceptResolved(const TmemResolvedReq &req)
         }
         if (grant.op != req.op) {
             applyReplayStat(TmemReplayReason::ReadWriteSubphaseConflict);
+            recordSharedAdmission(
+                req, LpuStatus::Replay,
+                static_cast<uint16_t>(
+                    TmemReplayReason::ReadWriteSubphaseConflict));
             DPRINTF(LpuTMEM,
                     "%s replays TMEM request client=%s reason=%s\n",
                     subsystemName.c_str(), clientName(req.clientId),
@@ -640,6 +703,10 @@ TmemSubsystem::tryAcceptResolved(const TmemResolvedReq &req)
         }
         if (grant.schedulePhase != projection.schedulePhase) {
             applyReplayStat(TmemReplayReason::SchedulePhaseMismatch);
+            recordSharedAdmission(
+                req, LpuStatus::Replay,
+                static_cast<uint16_t>(
+                    TmemReplayReason::SchedulePhaseMismatch));
             DPRINTF(LpuTMEM,
                     "%s replays TMEM request client=%s reason=%s\n",
                     subsystemName.c_str(), clientName(req.clientId),
@@ -649,6 +716,10 @@ TmemSubsystem::tryAcceptResolved(const TmemResolvedReq &req)
         }
         if ((grant.bankMask & projection.bankMask) != 0) {
             applyReplayStat(TmemReplayReason::LocalBankOverlap);
+            recordSharedAdmission(
+                req, LpuStatus::Replay,
+                static_cast<uint16_t>(
+                    TmemReplayReason::LocalBankOverlap));
             DPRINTF(LpuTMEM,
                     "%s replays TMEM request client=%s reason=%s\n",
                     subsystemName.c_str(), clientName(req.clientId),
@@ -679,6 +750,9 @@ TmemSubsystem::tryAcceptResolved(const TmemResolvedReq &req)
     admission.debugId = req.debugId;
 
     ++stats.reqAccepts;
+    recordSharedAdmission(
+        req, LpuStatus::Accept,
+        static_cast<uint16_t>(TmemRejectReason::None));
 
     if (req.acceptedFault != LpuErrorCode::None) {
         enqueueResp(makeErrorResponse(req, projection));
@@ -715,6 +789,9 @@ TmemSubsystem::reserveResultSubphase(const TmemResultSubphaseReq &req)
 
     if (req.decodedGroup >= decodedGroups || req.cycles == 0) {
         applyRejectStat(TmemRejectReason::InternalInvariant);
+        recordSharedAdmission(
+            marker, LpuStatus::Reject,
+            static_cast<uint16_t>(TmemRejectReason::InternalInvariant));
         return rejectAdmission(
             marker, TmemRejectReason::InternalInvariant,
             LpuErrorCode::InvalidDescriptor);
@@ -727,6 +804,9 @@ TmemSubsystem::reserveResultSubphase(const TmemResultSubphaseReq &req)
         op = TmemOp::Write;
     } else {
         applyRejectStat(TmemRejectReason::UnsupportedAccessKind);
+        recordSharedAdmission(
+            marker, LpuStatus::Reject,
+            static_cast<uint16_t>(TmemRejectReason::UnsupportedAccessKind));
         return rejectAdmission(
             marker, TmemRejectReason::UnsupportedAccessKind,
             LpuErrorCode::InvalidDescriptor);
@@ -735,6 +815,9 @@ TmemSubsystem::reserveResultSubphase(const TmemResultSubphaseReq &req)
     auto &subphase = resultSubphases[req.decodedGroup];
     if (subphase.valid) {
         applyReplayStat(TmemReplayReason::ResultSubphaseBusy);
+        recordSharedAdmission(
+            marker, LpuStatus::Replay,
+            static_cast<uint16_t>(TmemReplayReason::ResultSubphaseBusy));
         DPRINTF(LpuTMEM,
                 "%s replays TMEM result subphase reason=%s\n",
                 subsystemName.c_str(),
@@ -912,6 +995,9 @@ TmemSubsystem::commitTick()
         if (grant.valid) {
             if (grant.acceptedCount == serviceLanesPerGroup) {
                 ++stats.dualLaneGrants;
+                if (sharedStats != nullptr) {
+                    ++sharedStats->tmem.dualLaneGrants;
+                }
             } else {
                 ++stats.singleLaneGrants;
             }
