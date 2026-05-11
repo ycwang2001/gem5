@@ -1,9 +1,11 @@
 #include "lpu/mma/mma_engine.hh"
 
+#include <fstream>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include "base/gtest/serialization_fixture.hh"
 #include "lpu/backend/reference_functional_backend.hh"
 #include "lpu/common/lpu_stats.hh"
 #include "sim/root.hh"
@@ -261,6 +263,10 @@ class MmaEngineTest : public testing::Test
     }
 };
 
+class MmaEngineSerializationTest : public SerializationFixture
+{
+};
+
 } // namespace
 
 TEST(ShapeTemplateTest, SupportedSetIsExactV12)
@@ -428,6 +434,88 @@ TEST_F(MmaEngineTest, NonM64TemplateRunsAllMicrotiles)
     EXPECT_EQ(backend.mmaCalls(), 16);
     const auto result = readTmem(tmem, daddr, 7 * 1024, 1024);
     EXPECT_EQ(readFp32(result, 0), 32.0f);
+}
+
+TEST_F(MmaEngineSerializationTest, CheckpointRestoresIdleEngine)
+{
+    statistics::Group stats_root{nullptr};
+    LpuStatsRoot shared_stats{&stats_root};
+    SmemSubsystem smem{
+        "mma_checkpoint_source.smem", 0x40000000, 256 * 1024,
+        &stats_root};
+    TAddrTable taddr{
+        "mma_checkpoint_source.taddr", TmemSize, &stats_root};
+    TmemSubsystem tmem{
+        "mma_checkpoint_source.tmem", TmemSize, &taddr,
+        &stats_root};
+    ReferenceFunctionalBackend backend;
+    std::vector<CompletionUpdateReq> updates;
+    MmaEngine engine{
+        "mma_checkpoint_source.engine", smem, tmem, backend,
+        [&updates](const CompletionUpdateReq &req) {
+            updates.push_back(req);
+            CompletionUpdateResp resp;
+            resp.status = LpuStatus::Accept;
+            resp.header.status = LpuStatus::Accept;
+            resp.debugId = req.header.debugId;
+            return resp;
+        },
+        &stats_root};
+    engine.setSharedStats(&shared_stats);
+
+    ASSERT_FALSE(engine.busy());
+    ASSERT_FALSE(engine.hasSerializableLiveState());
+    ASSERT_EQ(engine.drain(), DrainState::Drained);
+    ASSERT_EQ(engine.validASlots(), 0);
+    ASSERT_EQ(engine.validBSlots(), 0);
+    ASSERT_EQ(engine.validDBanks(), 0);
+    ASSERT_TRUE(updates.empty());
+
+    {
+        std::ofstream cp(getCptPath());
+        Serializable::ScopedCheckpointSection scs(cp, "MmaEngine");
+        engine.serialize(cp);
+    }
+
+    statistics::Group restored_stats{nullptr};
+    LpuStatsRoot restored_shared_stats{&restored_stats};
+    SmemSubsystem restored_smem{
+        "mma_checkpoint_restored.smem", 0x40000000, 256 * 1024,
+        &restored_stats};
+    TAddrTable restored_taddr{
+        "mma_checkpoint_restored.taddr", TmemSize, &restored_stats};
+    TmemSubsystem restored_tmem{
+        "mma_checkpoint_restored.tmem", TmemSize, &restored_taddr,
+        &restored_stats};
+    ReferenceFunctionalBackend restored_backend;
+    std::vector<CompletionUpdateReq> restored_updates;
+    MmaEngine restored{
+        "mma_checkpoint_restored.engine", restored_smem, restored_tmem,
+        restored_backend,
+        [&restored_updates](const CompletionUpdateReq &req) {
+            restored_updates.push_back(req);
+            CompletionUpdateResp resp;
+            resp.status = LpuStatus::Accept;
+            resp.header.status = LpuStatus::Accept;
+            resp.debugId = req.header.debugId;
+            return resp;
+        },
+        &restored_stats};
+    restored.setSharedStats(&restored_shared_stats);
+
+    {
+        CheckpointIn cp(getDirName());
+        Serializable::ScopedCheckpointSection scs(cp, "MmaEngine");
+        restored.unserialize(cp);
+    }
+
+    EXPECT_FALSE(restored.busy());
+    EXPECT_FALSE(restored.hasSerializableLiveState());
+    EXPECT_EQ(restored.drain(), DrainState::Drained);
+    EXPECT_EQ(restored.validASlots(), 0);
+    EXPECT_EQ(restored.validBSlots(), 0);
+    EXPECT_EQ(restored.validDBanks(), 0);
+    EXPECT_TRUE(restored_updates.empty());
 }
 
 } // namespace gem5::lpu

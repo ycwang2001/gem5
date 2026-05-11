@@ -1,8 +1,10 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <fstream>
 #include <vector>
 
+#include "base/gtest/serialization_fixture.hh"
 #include "base/statistics.hh"
 #include "lpu/common/lpu_stats.hh"
 #include "lpu/tcp/tcp_engine.hh"
@@ -236,6 +238,10 @@ class TcpEngineTest : public testing::Test
     }
 };
 
+class TcpEngineSerializationTest : public SerializationFixture
+{
+};
+
 } // namespace
 
 TEST_F(TcpEngineTest, LinearS2tMovesSmemBytesToTmem)
@@ -446,6 +452,82 @@ TEST_F(TcpEngineTest, SchedulerGrantCarriesNormalizedTcpTuple)
     EXPECT_EQ(engine.tryAcceptGrant(grant), LpuStatus::Accept);
     runTicks();
     EXPECT_EQ(readTmem(tmem, addr, 0, 4), pattern);
+}
+
+TEST_F(TcpEngineSerializationTest, CheckpointRestoresIdleEngine)
+{
+    statistics::Group stats_root{nullptr};
+    LpuStatsRoot shared_stats{&stats_root};
+    SmemSubsystem smem{
+        "tcp_checkpoint_source.smem", 0x40000000, 256 * 1024,
+        &stats_root};
+    TAddrTable taddr{
+        "tcp_checkpoint_source.taddr", TmemSize, &stats_root};
+    TmemSubsystem tmem{
+        "tcp_checkpoint_source.tmem", TmemSize, &taddr, &stats_root};
+    std::vector<CompletionUpdateReq> updates;
+    TcpEngine engine{
+        "tcp_checkpoint_source.engine", smem, tmem,
+        [&updates](const CompletionUpdateReq &req) {
+            updates.push_back(req);
+            CompletionUpdateResp resp;
+            resp.status = LpuStatus::Accept;
+            resp.header.status = LpuStatus::Accept;
+            resp.debugId = req.header.debugId;
+            return resp;
+        },
+        &stats_root};
+    smem.setSharedStats(&shared_stats);
+    tmem.setSharedStats(&shared_stats);
+    engine.setSharedStats(&shared_stats);
+
+    ASSERT_FALSE(engine.busy());
+    ASSERT_FALSE(engine.hasSerializableLiveState());
+    ASSERT_EQ(engine.drain(), DrainState::Drained);
+    ASSERT_TRUE(updates.empty());
+
+    {
+        std::ofstream cp(getCptPath());
+        Serializable::ScopedCheckpointSection scs(cp, "TcpEngine");
+        engine.serialize(cp);
+    }
+
+    statistics::Group restored_stats{nullptr};
+    LpuStatsRoot restored_shared_stats{&restored_stats};
+    SmemSubsystem restored_smem{
+        "tcp_checkpoint_restored.smem", 0x40000000, 256 * 1024,
+        &restored_stats};
+    TAddrTable restored_taddr{
+        "tcp_checkpoint_restored.taddr", TmemSize, &restored_stats};
+    TmemSubsystem restored_tmem{
+        "tcp_checkpoint_restored.tmem", TmemSize, &restored_taddr,
+        &restored_stats};
+    std::vector<CompletionUpdateReq> restored_updates;
+    TcpEngine restored{
+        "tcp_checkpoint_restored.engine", restored_smem, restored_tmem,
+        [&restored_updates](const CompletionUpdateReq &req) {
+            restored_updates.push_back(req);
+            CompletionUpdateResp resp;
+            resp.status = LpuStatus::Accept;
+            resp.header.status = LpuStatus::Accept;
+            resp.debugId = req.header.debugId;
+            return resp;
+        },
+        &restored_stats};
+    restored_smem.setSharedStats(&restored_shared_stats);
+    restored_tmem.setSharedStats(&restored_shared_stats);
+    restored.setSharedStats(&restored_shared_stats);
+
+    {
+        CheckpointIn cp(getDirName());
+        Serializable::ScopedCheckpointSection scs(cp, "TcpEngine");
+        restored.unserialize(cp);
+    }
+
+    EXPECT_FALSE(restored.busy());
+    EXPECT_FALSE(restored.hasSerializableLiveState());
+    EXPECT_EQ(restored.drain(), DrainState::Drained);
+    EXPECT_TRUE(restored_updates.empty());
 }
 
 } // namespace gem5::lpu

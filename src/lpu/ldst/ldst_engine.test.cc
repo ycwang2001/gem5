@@ -1,8 +1,10 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <fstream>
 #include <vector>
 
+#include "base/gtest/serialization_fixture.hh"
 #include "base/statistics.hh"
 #include "lpu/common/lpu_stats.hh"
 #include "lpu/ldst/ldst_engine.hh"
@@ -186,6 +188,10 @@ class LdstEngineTest : public testing::Test
     }
 };
 
+class LdstEngineSerializationTest : public SerializationFixture
+{
+};
+
 } // namespace
 
 TEST_F(LdstEngineTest, TldWritesVrfPayloadAndReleases)
@@ -282,6 +288,84 @@ TEST_F(LdstEngineTest, RuntimeTmemFaultCompletesDoneErrNoSquashPath)
     EXPECT_TRUE(sawCompletion(CompletionUpdateKind::VisDoneErr,
                               LpuErrorCode::BoundsFault));
     EXPECT_TRUE(regGroup.activeLockSnapshot().empty());
+}
+
+TEST_F(LdstEngineSerializationTest, CheckpointRestoresIdleEngine)
+{
+    statistics::Group stats_root{nullptr};
+    LpuStatsRoot shared_stats{&stats_root};
+    TAddrTable taddr{
+        "ldst_checkpoint_source.taddr", TmemSize, &stats_root};
+    TmemSubsystem tmem{
+        "ldst_checkpoint_source.tmem", TmemSize, &taddr,
+        &stats_root};
+    RegGroupScoreboard reg_group{
+        "ldst_checkpoint_source.reggroup", &stats_root};
+    SimpleVrfAccess vrf{8};
+    std::vector<CompletionUpdateReq> updates;
+    LdstEngine engine{
+        "ldst_checkpoint_source.engine", tmem, reg_group,
+        [&updates](const CompletionUpdateReq &req) {
+            updates.push_back(req);
+            CompletionUpdateResp resp;
+            resp.status = LpuStatus::Accept;
+            resp.header.status = LpuStatus::Accept;
+            resp.debugId = req.header.debugId;
+            return resp;
+        },
+        vrf, &stats_root};
+    tmem.setSharedStats(&shared_stats);
+    engine.setSharedStats(&shared_stats);
+
+    ASSERT_FALSE(engine.busy());
+    ASSERT_FALSE(engine.hasSerializableLiveState());
+    ASSERT_EQ(engine.drain(), DrainState::Drained);
+    ASSERT_TRUE(reg_group.activeLockSnapshot().empty());
+    ASSERT_TRUE(updates.empty());
+
+    {
+        std::ofstream cp(getCptPath());
+        Serializable::ScopedCheckpointSection scs(cp, "LdstEngine");
+        engine.serialize(cp);
+    }
+
+    statistics::Group restored_stats{nullptr};
+    LpuStatsRoot restored_shared_stats{&restored_stats};
+    TAddrTable restored_taddr{
+        "ldst_checkpoint_restored.taddr", TmemSize, &restored_stats};
+    TmemSubsystem restored_tmem{
+        "ldst_checkpoint_restored.tmem", TmemSize, &restored_taddr,
+        &restored_stats};
+    RegGroupScoreboard restored_reg_group{
+        "ldst_checkpoint_restored.reggroup", &restored_stats};
+    SimpleVrfAccess restored_vrf{8};
+    std::vector<CompletionUpdateReq> restored_updates;
+    LdstEngine restored{
+        "ldst_checkpoint_restored.engine", restored_tmem,
+        restored_reg_group,
+        [&restored_updates](const CompletionUpdateReq &req) {
+            restored_updates.push_back(req);
+            CompletionUpdateResp resp;
+            resp.status = LpuStatus::Accept;
+            resp.header.status = LpuStatus::Accept;
+            resp.debugId = req.header.debugId;
+            return resp;
+        },
+        restored_vrf, &restored_stats};
+    restored_tmem.setSharedStats(&restored_shared_stats);
+    restored.setSharedStats(&restored_shared_stats);
+
+    {
+        CheckpointIn cp(getDirName());
+        Serializable::ScopedCheckpointSection scs(cp, "LdstEngine");
+        restored.unserialize(cp);
+    }
+
+    EXPECT_FALSE(restored.busy());
+    EXPECT_FALSE(restored.hasSerializableLiveState());
+    EXPECT_EQ(restored.drain(), DrainState::Drained);
+    EXPECT_TRUE(restored_reg_group.activeLockSnapshot().empty());
+    EXPECT_TRUE(restored_updates.empty());
 }
 
 } // namespace gem5::lpu
