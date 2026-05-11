@@ -124,6 +124,7 @@ LPUTile::LPUTile(const Params &p)
     completionTable->setSharedStats(&stats);
     smemSubsystem->setSharedStats(&stats);
     tmemSubsystem->setSharedStats(&stats);
+    regGroupScoreboard->setSharedStats(&stats);
     tcpEngine->setSharedStats(&stats);
     ldstEngine->setSharedStats(&stats);
     mmaEngine->setSharedStats(&stats);

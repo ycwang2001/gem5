@@ -9,6 +9,7 @@
 #include "base/statistics.hh"
 #include "lpu/common/LpuClockedModule.hh"
 #include "lpu/common/LpuTypes.hh"
+#include "lpu/common/lpu_stats.hh"
 #include "lpu/state/completion_table.hh"
 #include "lpu/state/token.hh"
 
@@ -190,6 +191,7 @@ class RegGroupScoreboard : public LpuClockedModule
     explicit RegGroupScoreboard(
         const std::string &name, statistics::Group *stats_parent);
 
+    void setSharedStats(LpuStatsRoot *stats_root);
     RegGroupAcquireResp tryAcquireTensor(const RegGroupAcquireReq &req);
     RegGroupCommitAcceptResp commitAccept(
         const RegGroupCommitAcceptReq &req);
@@ -305,6 +307,7 @@ class RegGroupScoreboard : public LpuClockedModule
     std::vector<PendingReservation> pendingReservations;
     CommitBundle pendingCommit;
     RegGroupStats stats;
+    LpuStatsRoot *sharedStats = nullptr;
 };
 
 } // namespace gem5::lpu

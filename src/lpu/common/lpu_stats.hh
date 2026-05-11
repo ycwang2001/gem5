@@ -46,6 +46,15 @@ enum class LpuSramSpace : uint8_t
     Tmem
 };
 
+enum class LpuRegGroupStallReason : uint16_t
+{
+    PendingTensorDst,
+    PendingTensorSrc,
+    MaskOverlap,
+    LmulOverlap,
+    NumReasons
+};
+
 enum class LpuEngineKind : uint8_t
 {
     Dma,
@@ -194,7 +203,7 @@ struct LpuStatsRoot
     void recordSramAdmission(
         LpuSramSpace space, uint16_t client, LpuStatus status,
         uint16_t reason, uint64_t bytes);
-    void recordRegGroupStall(uint16_t reason);
+    void recordRegGroupStall(uint16_t reason, bool count_o3 = true);
     void recordEngineBytes(
         LpuEngineKind engine, LpuEngineDirection direction, uint64_t bytes);
     void recordGmemRetry();

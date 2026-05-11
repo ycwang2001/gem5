@@ -95,6 +95,12 @@ RegGroupScoreboard::RegGroupScoreboard(
 }
 
 void
+RegGroupScoreboard::setSharedStats(LpuStatsRoot *stats_root)
+{
+    sharedStats = stats_root;
+}
+
+void
 RegGroupScoreboard::ensureCommitBundle()
 {
     if (!pendingCommit.active) {
@@ -338,8 +344,16 @@ RegGroupScoreboard::tryAcquireTensor(const RegGroupAcquireReq &req)
         for (const auto &conflict : resp.conflicts) {
             if (conflict.blockingState == RegGroupState::PendingTensorDst) {
                 ++stats.tensorAcquireStallDst;
+                if (sharedStats != nullptr) {
+                    sharedStats->recordRegGroupStall(static_cast<uint16_t>(
+                        LpuRegGroupStallReason::PendingTensorDst));
+                }
             } else {
                 ++stats.tensorAcquireStallSrc;
+                if (sharedStats != nullptr) {
+                    sharedStats->recordRegGroupStall(static_cast<uint16_t>(
+                        LpuRegGroupStallReason::PendingTensorSrc));
+                }
             }
         }
         resp.status = LpuStatus::Stall;
@@ -475,15 +489,35 @@ RegGroupScoreboard::checkRvvIssue(const RvvIssueCheckReq &req) const
         for (const auto &conflict : resp.conflicts) {
             if (conflict.blockingState == RegGroupState::PendingTensorDst) {
                 ++const_cast<RegGroupStats &>(stats).rvvIssueStallDst;
+                if (sharedStats != nullptr) {
+                    sharedStats->recordRegGroupStall(static_cast<uint16_t>(
+                        LpuRegGroupStallReason::PendingTensorDst));
+                }
             } else {
                 ++const_cast<RegGroupStats &>(stats).rvvIssueStallSrc;
+                if (sharedStats != nullptr) {
+                    sharedStats->recordRegGroupStall(static_cast<uint16_t>(
+                        LpuRegGroupStallReason::PendingTensorSrc));
+                }
             }
         }
         if (mask_involved) {
             ++const_cast<RegGroupStats &>(stats).rvvIssueStallMask;
+            if (sharedStats != nullptr) {
+                sharedStats->recordRegGroupStall(
+                    static_cast<uint16_t>(
+                        LpuRegGroupStallReason::MaskOverlap),
+                    false);
+            }
         }
         if (lmul_involved) {
             ++const_cast<RegGroupStats &>(stats).rvvIssueStallLmul;
+            if (sharedStats != nullptr) {
+                sharedStats->recordRegGroupStall(
+                    static_cast<uint16_t>(
+                        LpuRegGroupStallReason::LmulOverlap),
+                    false);
+            }
         }
         DPRINTF(LpuScoreboard,
                 "%s reggroup_rvv_issue_stall seq=%llu coverage=%#x "

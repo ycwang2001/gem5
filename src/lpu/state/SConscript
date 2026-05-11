@@ -26,6 +26,8 @@ GTest('range_scoreboard.test', 'range_scoreboard.test.cc',
 GTest('reg_group_scoreboard.test', 'reg_group_scoreboard.test.cc',
       'reg_group_scoreboard.cc',
       '../common/LpuClockedModule.cc',
+      '../common/lpu_stats.cc', '../common/lpu_trace.cc',
       '../../base/statistics.cc',
       '../../base/stats/group.cc', '../../base/stats/info.cc',
+      '../../base/stats/storage.cc',
       with_tag('gem5 serialize'))

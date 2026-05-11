@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include "base/statistics.hh"
+#include "lpu/common/lpu_stats.hh"
 #include "lpu/state/reg_group_scoreboard.hh"
 #include "sim/root.hh"
 
@@ -175,7 +176,9 @@ TEST(RegGroupScoreboardTest, AcquireReturnsCommitReservation)
 TEST(RegGroupScoreboardTest, SameTickTensorAcquireConflict)
 {
     statistics::Group statsRoot{nullptr};
+    LpuStatsRoot sharedStats{&statsRoot};
     RegGroupScoreboard scoreboard{"reggroup_same_tick", &statsRoot};
+    scoreboard.setSharedStats(&sharedStats);
 
     auto first = scoreboard.tryAcquireTensor(
         acquireReq(token(CompletionEngine::Ldst, 4),
@@ -189,6 +192,11 @@ TEST(RegGroupScoreboardTest, SameTickTensorAcquireConflict)
     ASSERT_EQ(overlap.conflicts.size(), 1);
     EXPECT_EQ(overlap.conflicts[0].blockingState,
               RegGroupState::PendingTensorDst);
+    EXPECT_EQ(sharedStats.reggroup.stallByReason[
+                  static_cast<unsigned>(
+                      LpuRegGroupStallReason::PendingTensorDst)].value(),
+              1);
+    EXPECT_EQ(sharedStats.o3.regGroupScoreboardStalls.value(), 1);
 
     auto retry = scoreboard.tryAcquireTensor(
         acquireReq(token(CompletionEngine::Ldst, 4),
@@ -200,7 +208,9 @@ TEST(RegGroupScoreboardTest, SameTickTensorAcquireConflict)
 TEST(RegGroupScoreboardTest, LmulAndMaskConflicts)
 {
     statistics::Group statsRoot{nullptr};
+    LpuStatsRoot sharedStats{&statsRoot};
     RegGroupScoreboard scoreboard{"reggroup_lmul", &statsRoot};
+    scoreboard.setSharedStats(&sharedStats);
     commitAcquire(scoreboard, scoreboard.tryAcquireTensor(
         acquireReq(token(CompletionEngine::Ldst, 4),
                    RegGroupTensorOp::Tld, tensorSpec(10, 16))));
@@ -209,6 +219,14 @@ TEST(RegGroupScoreboardTest, LmulAndMaskConflicts)
     EXPECT_EQ(lmul.status, LpuStatus::Stall);
     ASSERT_EQ(lmul.conflicts.size(), 1);
     EXPECT_EQ(lmul.conflicts[0].overlap.bits, 1u << 10);
+    EXPECT_EQ(sharedStats.reggroup.stallByReason[
+                  static_cast<unsigned>(
+                      LpuRegGroupStallReason::PendingTensorDst)].value(),
+              1);
+    EXPECT_EQ(sharedStats.reggroup.stallByReason[
+                  static_cast<unsigned>(
+                      LpuRegGroupStallReason::LmulOverlap)].value(),
+              1);
 
     commitAcquire(scoreboard, scoreboard.tryAcquireTensor(
         acquireReq(token(CompletionEngine::Ldst, 5),
@@ -216,6 +234,15 @@ TEST(RegGroupScoreboardTest, LmulAndMaskConflicts)
     auto masked = scoreboard.checkRvvIssue(rvvReq(16, 0, false));
     EXPECT_EQ(masked.status, LpuStatus::Stall);
     EXPECT_NE(masked.coverage.bits & 0x1, 0u);
+    EXPECT_EQ(sharedStats.reggroup.stallByReason[
+                  static_cast<unsigned>(
+                      LpuRegGroupStallReason::PendingTensorSrc)].value(),
+              1);
+    EXPECT_EQ(sharedStats.reggroup.stallByReason[
+                  static_cast<unsigned>(
+                      LpuRegGroupStallReason::MaskOverlap)].value(),
+              1);
+    EXPECT_EQ(sharedStats.o3.regGroupScoreboardStalls.value(), 2);
 }
 
 TEST(RegGroupScoreboardTest, TldRvvReadAndWriteStall)

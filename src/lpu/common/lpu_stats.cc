@@ -136,6 +136,18 @@ LpuRegGroupStats::LpuRegGroupStats(statistics::Group *parent)
                     "RegGroup stalls by reason")
 {
     stallByReason.init(defaultReasonBins);
+    stallByReason.subname(
+        static_cast<unsigned>(LpuRegGroupStallReason::PendingTensorDst),
+        "pendingTensorDst");
+    stallByReason.subname(
+        static_cast<unsigned>(LpuRegGroupStallReason::PendingTensorSrc),
+        "pendingTensorSrc");
+    stallByReason.subname(
+        static_cast<unsigned>(LpuRegGroupStallReason::MaskOverlap),
+        "maskOverlap");
+    stallByReason.subname(
+        static_cast<unsigned>(LpuRegGroupStallReason::LmulOverlap),
+        "lmulOverlap");
 }
 
 LpuEngineStats::LpuEngineStats(statistics::Group *parent, const char *name)
@@ -327,12 +339,14 @@ LpuStatsRoot::recordSramAdmission(
 }
 
 void
-LpuStatsRoot::recordRegGroupStall(uint16_t reason)
+LpuStatsRoot::recordRegGroupStall(uint16_t reason, bool count_o3)
 {
     if (reason < defaultReasonBins) {
         ++reggroup.stallByReason[reason];
     }
-    ++o3.regGroupScoreboardStalls;
+    if (count_o3) {
+        ++o3.regGroupScoreboardStalls;
+    }
 }
 
 void
