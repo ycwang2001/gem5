@@ -4,6 +4,7 @@
 #include <limits>
 
 #include "base/logging.hh"
+#include "base/str.hh"
 #include "base/trace.hh"
 #include "debug/LpuScoreboard.hh"
 #include "sim/serialize.hh"
@@ -827,6 +828,7 @@ RangeScoreboard::serialize(CheckpointOut &cp) const
     std::vector<uint64_t> access;
     std::vector<uint64_t> hazard;
     std::vector<uint64_t> bypassKind;
+    std::vector<uint64_t> bypassConsumerPresent;
     std::vector<std::string> bypassConsumer;
     std::vector<uint64_t> bypassStable;
     std::vector<uint64_t> releasePending;
@@ -850,7 +852,10 @@ RangeScoreboard::serialize(CheckpointOut &cp) const
         access.push_back(static_cast<uint64_t>(lock.access));
         hazard.push_back(static_cast<uint64_t>(lock.hazardClass));
         bypassKind.push_back(static_cast<uint64_t>(lock.bypassKind));
-        bypassConsumer.push_back(lock.bypassConsumerClass);
+        bypassConsumerPresent.push_back(!lock.bypassConsumerClass.empty());
+        if (!lock.bypassConsumerClass.empty()) {
+            bypassConsumer.push_back(lock.bypassConsumerClass);
+        }
         bypassStable.push_back(lock.bypassStableUntilVisDone);
         releasePending.push_back(lock.releasePending);
         debugTid.push_back(lock.debugId.tid);
@@ -875,6 +880,8 @@ RangeScoreboard::serialize(CheckpointOut &cp) const
     arrayParamOut(cp, "rangeLockAccess", access);
     arrayParamOut(cp, "rangeLockHazard", hazard);
     arrayParamOut(cp, "rangeLockBypassKind", bypassKind);
+    arrayParamOut(cp, "rangeLockBypassConsumerPresent",
+                  bypassConsumerPresent);
     arrayParamOut(cp, "rangeLockBypassConsumer", bypassConsumer);
     arrayParamOut(cp, "rangeLockBypassStable", bypassStable);
     arrayParamOut(cp, "rangeLockReleasePending", releasePending);
@@ -902,6 +909,7 @@ RangeScoreboard::unserialize(CheckpointIn &cp)
     std::vector<uint64_t> access;
     std::vector<uint64_t> hazard;
     std::vector<uint64_t> bypassKind;
+    std::vector<uint64_t> bypassConsumerPresent;
     std::vector<std::string> bypassConsumer;
     std::vector<uint64_t> bypassStable;
     std::vector<uint64_t> releasePending;
@@ -925,6 +933,21 @@ RangeScoreboard::unserialize(CheckpointIn &cp)
     arrayParamIn(cp, "rangeLockAccess", access);
     arrayParamIn(cp, "rangeLockHazard", hazard);
     arrayParamIn(cp, "rangeLockBypassKind", bypassKind);
+    std::string bypass_consumer_present_raw;
+    if (cp.find(Serializable::currentSection(),
+                "rangeLockBypassConsumerPresent",
+                bypass_consumer_present_raw)) {
+        std::vector<std::string> tokens;
+        tokenize(tokens, bypass_consumer_present_raw, ' ');
+        bypassConsumerPresent.reserve(tokens.size());
+        for (const auto &token : tokens) {
+            uint64_t present = 0;
+            fatal_if(!ParseParam<uint64_t>::parse(token, present),
+                     "%s checkpoint failed parsing range bypass presence\n",
+                     scoreboardName.c_str());
+            bypassConsumerPresent.push_back(present);
+        }
+    }
     arrayParamIn(cp, "rangeLockBypassConsumer", bypassConsumer);
     arrayParamIn(cp, "rangeLockBypassStable", bypassStable);
     arrayParamIn(cp, "rangeLockReleasePending", releasePending);
@@ -947,7 +970,6 @@ RangeScoreboard::unserialize(CheckpointIn &cp)
              access.size() != rangeLockCount ||
              hazard.size() != rangeLockCount ||
              bypassKind.size() != rangeLockCount ||
-             bypassConsumer.size() != rangeLockCount ||
              bypassStable.size() != rangeLockCount ||
              releasePending.size() != rangeLockCount ||
              debugTid.size() != rangeLockCount ||
@@ -958,11 +980,35 @@ RangeScoreboard::unserialize(CheckpointIn &cp)
              seqNum.size() != rangeLockCount,
              "%s checkpoint range vector length mismatch\n",
              scoreboardName.c_str());
+    fatal_if(!bypassConsumerPresent.empty() &&
+             bypassConsumerPresent.size() != rangeLockCount,
+             "%s checkpoint range bypass presence length mismatch\n",
+             scoreboardName.c_str());
+    fatal_if(bypassConsumerPresent.empty() &&
+             !bypassConsumer.empty() &&
+             bypassConsumer.size() != rangeLockCount,
+             "%s checkpoint range bypass consumer length mismatch\n",
+             scoreboardName.c_str());
+    if (bypassConsumerPresent.empty()) {
+        bypassConsumerPresent.assign(rangeLockCount, 0);
+        if (!bypassConsumer.empty()) {
+            std::fill(bypassConsumerPresent.begin(),
+                      bypassConsumerPresent.end(), 1);
+        }
+    } else {
+        const auto expected_consumers = std::count_if(
+            bypassConsumerPresent.begin(), bypassConsumerPresent.end(),
+            [](const uint64_t present) { return present != 0; });
+        fatal_if(bypassConsumer.size() != expected_consumers,
+                 "%s checkpoint range bypass consumer count mismatch\n",
+                 scoreboardName.c_str());
+    }
 
     activeLocks.clear();
     pendingReservations.clear();
     pendingCommit = CommitBundle{};
     activeLocks.reserve(rangeLockCount);
+    std::size_t bypass_consumer_index = 0;
     for (std::size_t i = 0; i < rangeLockCount; ++i) {
         RangeLock lock;
         lock.token.bits = tokenBits[i];
@@ -977,7 +1023,9 @@ RangeScoreboard::unserialize(CheckpointIn &cp)
         lock.access = static_cast<RangeAccess>(access[i]);
         lock.hazardClass = static_cast<RangeHazardKind>(hazard[i]);
         lock.bypassKind = static_cast<RangeBypassKind>(bypassKind[i]);
-        lock.bypassConsumerClass = bypassConsumer[i];
+        if (bypassConsumerPresent[i] != 0) {
+            lock.bypassConsumerClass = bypassConsumer[bypass_consumer_index++];
+        }
         lock.bypassStableUntilVisDone = bypassStable[i] != 0;
         lock.releasePending = releasePending[i] != 0;
         lock.debugId.tid = debugTid[i];

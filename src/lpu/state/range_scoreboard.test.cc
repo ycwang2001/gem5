@@ -1,7 +1,9 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <fstream>
 
+#include "base/gtest/serialization_fixture.hh"
 #include "base/statistics.hh"
 #include "lpu/state/range_scoreboard.hh"
 #include "sim/root.hh"
@@ -15,6 +17,10 @@ Root *Root::_root = nullptr;
 
 namespace gem5::lpu
 {
+
+class RangeScoreboardSerializationTest : public SerializationFixture
+{
+};
 
 namespace
 {
@@ -264,6 +270,74 @@ TEST(RangeScoreboardTest, MalformedOverflowReject)
     EXPECT_EQ(overflow.status, LpuStatus::Reject);
     EXPECT_EQ(overflow.error, LpuErrorCode::InvalidDescriptor);
     EXPECT_TRUE(scoreboard.peekLocks(TensorRangeSpace::Smem).empty());
+}
+
+TEST_F(RangeScoreboardSerializationTest, CheckpointRestoresLiveHazardLock)
+{
+    statistics::Group source_stats{nullptr};
+    RangeScoreboard scoreboard{"range_checkpoint_source", &source_stats};
+
+    const auto producer = token(CompletionEngine::Dma, 15);
+    commitAcquire(scoreboard,
+                  scoreboard.tryAcquire(
+                      acquireReq(producer, {}, {smem(0x2000, 256)})));
+
+    auto locks = scoreboard.peekLocks(TensorRangeSpace::Smem);
+    ASSERT_EQ(locks.size(), 1);
+    EXPECT_EQ(locks[0].token.bits, producer.bits);
+    EXPECT_EQ(locks[0].range.base, 0x2000);
+    EXPECT_EQ(locks[0].range.sizeBytes, 256);
+    EXPECT_EQ(locks[0].access, RangeAccess::Write);
+    EXPECT_TRUE(scoreboard.hasSerializableLiveState());
+    EXPECT_EQ(scoreboard.drain(), DrainState::Drained);
+
+    {
+        std::ofstream cp(getCptPath());
+        Serializable::ScopedCheckpointSection scs(cp, "RangeScoreboard");
+        scoreboard.serialize(cp);
+    }
+
+    statistics::Group restored_stats{nullptr};
+    RangeScoreboard restored{
+        "range_checkpoint_restored", &restored_stats};
+    {
+        CheckpointIn cp(getDirName());
+        Serializable::ScopedCheckpointSection scs(cp, "RangeScoreboard");
+        restored.unserialize(cp);
+    }
+
+    locks = restored.peekLocks(TensorRangeSpace::Smem);
+    ASSERT_EQ(locks.size(), 1);
+    EXPECT_EQ(locks[0].token.bits, producer.bits);
+    EXPECT_EQ(locks[0].range.base, 0x2000);
+    EXPECT_EQ(locks[0].range.sizeBytes, 256);
+    EXPECT_EQ(locks[0].access, RangeAccess::Write);
+    EXPECT_TRUE(restored.hasSerializableLiveState());
+    EXPECT_EQ(restored.drain(), DrainState::Drained);
+
+    auto blocked = restored.tryAcquire(
+        acquireReq(token(CompletionEngine::Tcp, 16),
+                   {smem(0x2080, 64)}, {}));
+    EXPECT_EQ(blocked.status, LpuStatus::Stall);
+    ASSERT_EQ(blocked.conflicts.size(), 1);
+    EXPECT_EQ(blocked.conflicts[0].blockingToken.bits, producer.bits);
+    EXPECT_EQ(blocked.conflicts[0].hazard, RangeHazardKind::RAW);
+
+    RangeReleaseReq release;
+    release.header.sourceModule = "RangeScoreboardTest";
+    release.token = producer;
+    release.tokenVisDone = true;
+    auto released = restored.releaseOnVisDone(release);
+    EXPECT_EQ(released.status, LpuStatus::Accept);
+    EXPECT_EQ(released.releasedLocks, 1);
+    restored.commitTick();
+    EXPECT_TRUE(restored.peekLocks(TensorRangeSpace::Smem).empty());
+    EXPECT_FALSE(restored.hasSerializableLiveState());
+
+    auto allowed = restored.tryAcquire(
+        acquireReq(token(CompletionEngine::Tcp, 17),
+                   {smem(0x2080, 64)}, {}));
+    EXPECT_EQ(allowed.status, LpuStatus::Accept);
 }
 
 } // namespace gem5::lpu

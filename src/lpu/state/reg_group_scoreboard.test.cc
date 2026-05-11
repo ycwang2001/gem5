@@ -1,5 +1,8 @@
 #include <gtest/gtest.h>
 
+#include <fstream>
+
+#include "base/gtest/serialization_fixture.hh"
 #include "base/statistics.hh"
 #include "lpu/common/lpu_stats.hh"
 #include "lpu/state/reg_group_scoreboard.hh"
@@ -14,6 +17,10 @@ Root *Root::_root = nullptr;
 
 namespace gem5::lpu
 {
+
+class RegGroupScoreboardSerializationTest : public SerializationFixture
+{
+};
 
 namespace
 {
@@ -303,6 +310,75 @@ TEST(RegGroupScoreboardTest, TstNoImplicitV0Mask)
 
     auto masked = scoreboard.checkRvvIssue(rvvReq(16, 0, false));
     EXPECT_EQ(masked.status, LpuStatus::Accept);
+}
+
+TEST_F(RegGroupScoreboardSerializationTest, CheckpointRestoresCapturedSourceLock)
+{
+    statistics::Group source_stats{nullptr};
+    RegGroupScoreboard scoreboard{
+        "reggroup_checkpoint_source", &source_stats};
+
+    const auto tok = token(CompletionEngine::Ldst, 9);
+    commitAcquire(scoreboard, scoreboard.tryAcquireTensor(
+        acquireReq(tok, RegGroupTensorOp::Tst, tensorSpec(14, 16))));
+
+    RegGroupReleaseReq capture;
+    capture.header.sourceModule = "RegGroupScoreboardTest";
+    capture.token = tok;
+    capture.op = RegGroupTensorOp::Tst;
+    capture.coverage.bits = 1u << 14;
+    EXPECT_EQ(scoreboard.notifySourceCaptured(capture).status,
+              LpuStatus::Accept);
+    scoreboard.commitTick();
+
+    auto locks = scoreboard.activeLockSnapshot();
+    ASSERT_EQ(locks.size(), 1);
+    EXPECT_EQ(locks[0].token.bits, tok.bits);
+    EXPECT_EQ(locks[0].state, RegGroupState::TensorSrcCaptured);
+    EXPECT_TRUE(locks[0].sourceCaptured);
+    EXPECT_TRUE(scoreboard.hasSerializableLiveState());
+    EXPECT_EQ(scoreboard.drain(), DrainState::Drained);
+
+    {
+        std::ofstream cp(getCptPath());
+        Serializable::ScopedCheckpointSection scs(cp, "RegGroupScoreboard");
+        scoreboard.serialize(cp);
+    }
+
+    statistics::Group restored_stats{nullptr};
+    RegGroupScoreboard restored{
+        "reggroup_checkpoint_restored", &restored_stats};
+    {
+        CheckpointIn cp(getDirName());
+        Serializable::ScopedCheckpointSection scs(cp, "RegGroupScoreboard");
+        restored.unserialize(cp);
+    }
+
+    locks = restored.activeLockSnapshot();
+    ASSERT_EQ(locks.size(), 1);
+    EXPECT_EQ(locks[0].token.bits, tok.bits);
+    EXPECT_EQ(locks[0].coverage.bits, 1u << 14);
+    EXPECT_EQ(locks[0].state, RegGroupState::TensorSrcCaptured);
+    EXPECT_TRUE(locks[0].sourceCaptured);
+    EXPECT_TRUE(restored.hasSerializableLiveState());
+    EXPECT_EQ(restored.drain(), DrainState::Drained);
+
+    auto blocked = restored.checkRvvIssue(rvvReq(14, 0));
+    EXPECT_EQ(blocked.status, LpuStatus::Stall);
+    ASSERT_EQ(blocked.conflicts.size(), 1);
+    EXPECT_EQ(blocked.conflicts[0].blockingToken.bits, tok.bits);
+    EXPECT_EQ(blocked.conflicts[0].blockingState,
+              RegGroupState::TensorSrcCaptured);
+
+    auto released = restored.releaseOnLdstVisDone(capture);
+    EXPECT_EQ(released.status, LpuStatus::Accept);
+    EXPECT_EQ(released.released.bits, 1u << 14);
+    restored.commitTick();
+    EXPECT_TRUE(restored.activeLockSnapshot().empty());
+    EXPECT_FALSE(restored.hasSerializableLiveState());
+
+    EXPECT_EQ(restored.checkRvvIssue(rvvReq(14, 0)).status,
+              LpuStatus::Accept);
 }
 
 } // namespace gem5::lpu
