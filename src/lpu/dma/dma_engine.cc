@@ -151,6 +151,13 @@ DmaEngine::ensureCommitBundle()
         pendingCommit = PendingCommit{};
         pendingCommit.active = true;
     }
+    if (active && !pendingCommit.stats.hasDebugId) {
+        auto debug_id = active->entry.header.debugId;
+        debug_id.tokenBits = active->entry.token.bits;
+        debug_id.descriptorId = active->entry.descriptorId;
+        pendingCommit.stats.debugId = debug_id;
+        pendingCommit.stats.hasDebugId = true;
+    }
 }
 
 void
@@ -171,14 +178,26 @@ DmaEngine::applyStats(const CommitDelta &delta)
     }
     if (sharedStats != nullptr) {
         if (delta.g2sBytes != 0) {
-            sharedStats->recordEngineBytes(
-                LpuEngineKind::Dma, LpuEngineDirection::Dir0,
-                delta.g2sBytes);
+            if (delta.hasDebugId) {
+                sharedStats->recordEngineBytes(
+                    LpuEngineKind::Dma, LpuEngineDirection::Dir0,
+                    delta.g2sBytes, delta.debugId, curTick());
+            } else {
+                sharedStats->recordEngineBytes(
+                    LpuEngineKind::Dma, LpuEngineDirection::Dir0,
+                    delta.g2sBytes);
+            }
         }
         if (delta.s2gBytes != 0) {
-            sharedStats->recordEngineBytes(
-                LpuEngineKind::Dma, LpuEngineDirection::Dir1,
-                delta.s2gBytes);
+            if (delta.hasDebugId) {
+                sharedStats->recordEngineBytes(
+                    LpuEngineKind::Dma, LpuEngineDirection::Dir1,
+                    delta.s2gBytes, delta.debugId, curTick());
+            } else {
+                sharedStats->recordEngineBytes(
+                    LpuEngineKind::Dma, LpuEngineDirection::Dir1,
+                    delta.s2gBytes);
+            }
         }
         for (uint64_t i = 0; i < delta.gmemSendBlocked + delta.recvReqRetry;
              ++i) {

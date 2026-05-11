@@ -178,6 +178,8 @@ class DmaEngine : public LpuClockedModule
         uint64_t recvReqRetry = 0;
         uint64_t smemReplay = 0;
         uint64_t asyncFaults = 0;
+        DebugId debugId;
+        bool hasDebugId = false;
     };
 
     struct PendingCommit

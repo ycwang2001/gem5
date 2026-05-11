@@ -113,6 +113,8 @@ class TcpEngine : public LpuClockedModule
         uint64_t splitTransforms = 0;
         uint64_t asyncFaults = 0;
         std::array<uint64_t, 16> asyncFaultByCode = {};
+        DebugId debugId;
+        bool hasDebugId = false;
     };
 
     struct PendingCommit

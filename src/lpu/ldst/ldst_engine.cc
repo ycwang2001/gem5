@@ -5,6 +5,7 @@
 #include "base/logging.hh"
 #include "base/trace.hh"
 #include "debug/LpuLDST.hh"
+#include "sim/core.hh"
 
 namespace gem5::lpu
 {
@@ -163,6 +164,13 @@ LdstEngine::ensureCommitBundle()
         pendingCommit = PendingCommit{};
         pendingCommit.active = true;
     }
+    if (active && !pendingCommit.stats.hasDebugId) {
+        auto debug_id = active->entry.header.debugId;
+        debug_id.tokenBits = active->entry.token.bits;
+        debug_id.descriptorId = active->entry.descriptorId;
+        pendingCommit.stats.debugId = debug_id;
+        pendingCommit.stats.hasDebugId = true;
+    }
 }
 
 void
@@ -178,14 +186,26 @@ LdstEngine::applyStats(const CommitDelta &delta)
     stats.tmemReplay += delta.tmemReplays;
     if (sharedStats != nullptr) {
         if (delta.tldBytes != 0) {
-            sharedStats->recordEngineBytes(
-                LpuEngineKind::Ldst, LpuEngineDirection::Dir0,
-                delta.tldBytes);
+            if (delta.hasDebugId) {
+                sharedStats->recordEngineBytes(
+                    LpuEngineKind::Ldst, LpuEngineDirection::Dir0,
+                    delta.tldBytes, delta.debugId, curTick());
+            } else {
+                sharedStats->recordEngineBytes(
+                    LpuEngineKind::Ldst, LpuEngineDirection::Dir0,
+                    delta.tldBytes);
+            }
         }
         if (delta.tstBytes != 0) {
-            sharedStats->recordEngineBytes(
-                LpuEngineKind::Ldst, LpuEngineDirection::Dir1,
-                delta.tstBytes);
+            if (delta.hasDebugId) {
+                sharedStats->recordEngineBytes(
+                    LpuEngineKind::Ldst, LpuEngineDirection::Dir1,
+                    delta.tstBytes, delta.debugId, curTick());
+            } else {
+                sharedStats->recordEngineBytes(
+                    LpuEngineKind::Ldst, LpuEngineDirection::Dir1,
+                    delta.tstBytes);
+            }
         }
     }
 }

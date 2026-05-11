@@ -7,6 +7,7 @@
 #include "base/logging.hh"
 #include "base/trace.hh"
 #include "debug/LpuTMEM.hh"
+#include "sim/core.hh"
 #include "sim/serialize.hh"
 
 namespace gem5::lpu
@@ -432,7 +433,7 @@ TmemSubsystem::recordSharedAdmission(
     }
     sharedStats->recordSramAdmission(
         LpuSramSpace::Tmem, static_cast<uint16_t>(req.clientId), status,
-        reason, req.bytes);
+        reason, req.bytes, req.debugId, curTick());
 }
 
 TmemAdmission

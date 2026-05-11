@@ -186,6 +186,13 @@ MmaEngine::ensureCommitBundle()
         pendingCommit = PendingCommit{};
         pendingCommit.active = true;
     }
+    if (active && !pendingCommit.stats.hasDebugId) {
+        auto debug_id = active->entry.header.debugId;
+        debug_id.tokenBits = active->entry.token.bits;
+        debug_id.descriptorId = active->entry.descriptorId;
+        pendingCommit.stats.debugId = debug_id;
+        pendingCommit.stats.hasDebugId = true;
+    }
 }
 
 void
@@ -201,10 +208,20 @@ MmaEngine::applyStats(const CommitDelta &delta, Tick commit_cycle)
     stats.asyncFaults += delta.asyncFaults;
     if (sharedStats != nullptr) {
         for (uint64_t i = 0; i < delta.microtiles; ++i) {
-            sharedStats->recordMmaMicrotileIssue();
+            if (delta.hasDebugId) {
+                sharedStats->recordMmaMicrotileIssue(
+                    delta.debugId, commit_cycle, operandBytes * 4);
+            } else {
+                sharedStats->recordMmaMicrotileIssue();
+            }
         }
         for (uint64_t i = 0; i < delta.m64ActiveStarts; ++i) {
-            sharedStats->recordM64ActiveStart(commit_cycle);
+            if (delta.hasDebugId) {
+                sharedStats->recordM64ActiveStart(
+                    commit_cycle, delta.debugId);
+            } else {
+                sharedStats->recordM64ActiveStart(commit_cycle);
+            }
         }
     }
 }

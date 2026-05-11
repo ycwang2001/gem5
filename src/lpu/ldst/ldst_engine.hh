@@ -114,6 +114,8 @@ class LdstEngine : public LpuClockedModule
         uint64_t vrfWriteBytes = 0;
         uint64_t asyncFaults = 0;
         uint64_t tmemReplays = 0;
+        DebugId debugId;
+        bool hasDebugId = false;
     };
 
     struct PendingCommit

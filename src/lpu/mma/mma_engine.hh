@@ -118,6 +118,8 @@ class MmaEngine : public LpuClockedModule
         uint64_t backendCalls = 0;
         uint64_t m64ActiveStarts = 0;
         uint64_t asyncFaults = 0;
+        DebugId debugId;
+        bool hasDebugId = false;
     };
 
     struct PendingCommit

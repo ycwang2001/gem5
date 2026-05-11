@@ -5,6 +5,7 @@
 #include "base/logging.hh"
 #include "base/trace.hh"
 #include "debug/LpuTCP.hh"
+#include "sim/core.hh"
 #include "sim/serialize.hh"
 
 namespace gem5::lpu
@@ -273,6 +274,13 @@ TcpEngine::ensureCommitBundle()
         pendingCommit = PendingCommit{};
         pendingCommit.active = true;
     }
+    if (active && !pendingCommit.stats.hasDebugId) {
+        auto debug_id = active->entry.header.debugId;
+        debug_id.tokenBits = active->entry.token.bits;
+        debug_id.descriptorId = active->entry.descriptorId;
+        pendingCommit.stats.debugId = debug_id;
+        pendingCommit.stats.hasDebugId = true;
+    }
 }
 
 void
@@ -297,14 +305,26 @@ TcpEngine::applyStats(const CommitDelta &delta)
     }
     if (sharedStats != nullptr) {
         if (delta.s2tBytes != 0) {
-            sharedStats->recordEngineBytes(
-                LpuEngineKind::Tcp, LpuEngineDirection::Dir0,
-                delta.s2tBytes);
+            if (delta.hasDebugId) {
+                sharedStats->recordEngineBytes(
+                    LpuEngineKind::Tcp, LpuEngineDirection::Dir0,
+                    delta.s2tBytes, delta.debugId, curTick());
+            } else {
+                sharedStats->recordEngineBytes(
+                    LpuEngineKind::Tcp, LpuEngineDirection::Dir0,
+                    delta.s2tBytes);
+            }
         }
         if (delta.t2sBytes != 0) {
-            sharedStats->recordEngineBytes(
-                LpuEngineKind::Tcp, LpuEngineDirection::Dir1,
-                delta.t2sBytes);
+            if (delta.hasDebugId) {
+                sharedStats->recordEngineBytes(
+                    LpuEngineKind::Tcp, LpuEngineDirection::Dir1,
+                    delta.t2sBytes, delta.debugId, curTick());
+            } else {
+                sharedStats->recordEngineBytes(
+                    LpuEngineKind::Tcp, LpuEngineDirection::Dir1,
+                    delta.t2sBytes);
+            }
         }
     }
 }

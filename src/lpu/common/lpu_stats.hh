@@ -207,13 +207,28 @@ struct LpuStatsRoot
     void recordSramAdmission(
         LpuSramSpace space, uint16_t client, LpuStatus status,
         uint16_t reason, uint64_t bytes);
+    void recordSramAdmission(
+        LpuSramSpace space, uint16_t client, LpuStatus status,
+        uint16_t reason, uint64_t bytes, DebugId debug_id,
+        Tick cycle = 0);
     void recordRegGroupStall(uint16_t reason, bool count_o3 = true);
+    void recordRegGroupStall(
+        uint16_t reason, DebugId debug_id, bool count_o3 = true,
+        Tick cycle = 0);
     void recordEngineBytes(
         LpuEngineKind engine, LpuEngineDirection direction, uint64_t bytes);
+    void recordEngineBytes(
+        LpuEngineKind engine, LpuEngineDirection direction, uint64_t bytes,
+        DebugId debug_id, Tick cycle = 0);
     void recordGmemRetry();
     void recordMmaMicrotileIssue();
+    void recordMmaMicrotileIssue(
+        DebugId debug_id, Tick cycle = 0, uint64_t payload_bytes = 0);
     void recordM64ActiveStart(
         Tick cycle, LpuM64SlipReason slip = LpuM64SlipReason::None);
+    void recordM64ActiveStart(
+        Tick cycle, DebugId debug_id,
+        LpuM64SlipReason slip = LpuM64SlipReason::None);
     void recordAsyncFault(
         LpuAsyncFaultModule module, Token token = {}, DebugId debug_id = {},
         Tick cycle = 0,
@@ -239,6 +254,13 @@ struct LpuStatsRoot
         const XtmO3Command &cmd, const char *event, LpuStatus status,
         LpuErrorCode error, Token token, uint16_t retry_reason,
         uint16_t stall_reason);
+    void emitModuleTrace(
+        const char *module, const char *event, const char *policy,
+        DebugId debug_id, Tick cycle, LpuStatus status, LpuErrorCode error,
+        uint64_t payload_bytes = 0, uint16_t retry_reason = 0,
+        uint16_t stall_reason = 0);
+    bool recordM64ActiveStartSample(
+        Tick cycle, LpuM64SlipReason slip, Tick &interval);
 
     LpuTraceSink *traceSink = nullptr;
     bool hasLastM64Start = false;

@@ -47,6 +47,72 @@ tokenTraceStatus(LpuTokenTransition transition, LpuErrorCode error)
 }
 
 const char *
+sramModuleName(LpuSramSpace space)
+{
+    return space == LpuSramSpace::Smem ? "SmemSubsystem" : "TmemSubsystem";
+}
+
+const char *
+sramTraceEventName(LpuStatus status)
+{
+    switch (status) {
+      case LpuStatus::Replay:
+        return "sram_replay";
+      case LpuStatus::Stall:
+        return "sram_stall";
+      case LpuStatus::Reject:
+        return "sram_reject";
+      default:
+        return "sram_accept";
+    }
+}
+
+const char *
+engineModuleName(LpuEngineKind engine)
+{
+    switch (engine) {
+      case LpuEngineKind::Dma:
+        return "DmaEngine";
+      case LpuEngineKind::Tcp:
+        return "TcpEngine";
+      case LpuEngineKind::Ldst:
+        return "LdstEngine";
+      case LpuEngineKind::NumEngines:
+        break;
+    }
+    return "LpuEngine";
+}
+
+const char *
+engineTraceEventName(LpuEngineKind engine)
+{
+    switch (engine) {
+      case LpuEngineKind::Dma:
+        return "dma_beat";
+      case LpuEngineKind::Tcp:
+        return "tcp_beat";
+      case LpuEngineKind::Ldst:
+        return "ldst_vrf_beat";
+      case LpuEngineKind::NumEngines:
+        break;
+    }
+    return "engine_beat";
+}
+
+Token
+tokenFromDebugId(const DebugId &debug_id)
+{
+    return Token{debug_id.tokenBits};
+}
+
+LpuErrorCode
+traceErrorForStatus(LpuStatus status)
+{
+    return status == LpuStatus::Reject ?
+        LpuErrorCode::InvalidDescriptor : LpuErrorCode::None;
+}
+
+const char *
 asyncFaultModuleName(LpuAsyncFaultModule module)
 {
     switch (module) {
@@ -455,6 +521,23 @@ LpuStatsRoot::recordSramAdmission(
 }
 
 void
+LpuStatsRoot::recordSramAdmission(
+    LpuSramSpace space, uint16_t client, LpuStatus status,
+    uint16_t reason, uint64_t bytes, DebugId debug_id, Tick cycle)
+{
+    recordSramAdmission(space, client, status, reason, bytes);
+    const uint16_t retry_reason =
+        status == LpuStatus::Replay ? reason : 0;
+    const uint16_t stall_reason =
+        status == LpuStatus::Stall || status == LpuStatus::Reject ?
+        reason : 0;
+    emitModuleTrace(
+        sramModuleName(space), sramTraceEventName(status),
+        "sram-admission-trace", debug_id, cycle, status,
+        traceErrorForStatus(status), bytes, retry_reason, stall_reason);
+}
+
+void
 LpuStatsRoot::recordRegGroupStall(uint16_t reason, bool count_o3)
 {
     if (reason < defaultReasonBins) {
@@ -463,6 +546,17 @@ LpuStatsRoot::recordRegGroupStall(uint16_t reason, bool count_o3)
     if (count_o3) {
         ++o3.regGroupScoreboardStalls;
     }
+}
+
+void
+LpuStatsRoot::recordRegGroupStall(
+    uint16_t reason, DebugId debug_id, bool count_o3, Tick cycle)
+{
+    recordRegGroupStall(reason, count_o3);
+    emitModuleTrace(
+        "RegGroupScoreboard", "reggroup_stall", "reggroup-stall-trace",
+        debug_id, cycle, LpuStatus::Stall, LpuErrorCode::None, 0, 0,
+        reason);
 }
 
 void
@@ -490,6 +584,18 @@ LpuStatsRoot::recordEngineBytes(
 }
 
 void
+LpuStatsRoot::recordEngineBytes(
+    LpuEngineKind engine, LpuEngineDirection direction, uint64_t bytes,
+    DebugId debug_id, Tick cycle)
+{
+    recordEngineBytes(engine, direction, bytes);
+    emitModuleTrace(
+        engineModuleName(engine), engineTraceEventName(engine),
+        "engine-beat-trace", debug_id, cycle, LpuStatus::DoneOk,
+        LpuErrorCode::None, bytes, static_cast<uint16_t>(direction), 0);
+}
+
+void
 LpuStatsRoot::recordGmemRetry()
 {
     ++dma.gmemRetries;
@@ -502,10 +608,24 @@ LpuStatsRoot::recordMmaMicrotileIssue()
 }
 
 void
-LpuStatsRoot::recordM64ActiveStart(Tick cycle, LpuM64SlipReason slip)
+LpuStatsRoot::recordMmaMicrotileIssue(
+    DebugId debug_id, Tick cycle, uint64_t payload_bytes)
 {
-    if (hasLastM64Start) {
-        mma.m64ActiveStartIntervalHist.sample(cycle - lastM64Start);
+    recordMmaMicrotileIssue();
+    emitModuleTrace(
+        "MmaEngine", "mma_microtile_issue", "mma-microtile-trace",
+        debug_id, cycle, LpuStatus::DoneOk, LpuErrorCode::None,
+        payload_bytes);
+}
+
+bool
+LpuStatsRoot::recordM64ActiveStartSample(
+    Tick cycle, LpuM64SlipReason slip, Tick &interval)
+{
+    const bool has_interval = hasLastM64Start;
+    if (has_interval) {
+        interval = cycle - lastM64Start;
+        mma.m64ActiveStartIntervalHist.sample(interval);
     }
     lastM64Start = cycle;
     hasLastM64Start = true;
@@ -513,6 +633,27 @@ LpuStatsRoot::recordM64ActiveStart(Tick cycle, LpuM64SlipReason slip)
     const unsigned index = static_cast<unsigned>(slip);
     if (index < static_cast<unsigned>(LpuM64SlipReason::NumReasons)) {
         ++mma.m64WindowSlipByReason[index];
+    }
+    return has_interval;
+}
+
+void
+LpuStatsRoot::recordM64ActiveStart(Tick cycle, LpuM64SlipReason slip)
+{
+    Tick interval = 0;
+    recordM64ActiveStartSample(cycle, slip, interval);
+}
+
+void
+LpuStatsRoot::recordM64ActiveStart(
+    Tick cycle, DebugId debug_id, LpuM64SlipReason slip)
+{
+    Tick interval = 0;
+    if (recordM64ActiveStartSample(cycle, slip, interval)) {
+        emitModuleTrace(
+            "MmaEngine", "m64_active_start_interval",
+            "mma-m64-interval-trace", debug_id, cycle, LpuStatus::DoneOk,
+            LpuErrorCode::None, interval, 0, static_cast<uint16_t>(slip));
     }
 }
 
@@ -585,6 +726,45 @@ LpuStatsRoot::emitO3Trace(
     record.event.descriptorId = debug_id.descriptorId;
     record.event.status = status;
     record.event.error = error;
+    record.event.retryReason = retry_reason;
+    record.event.stallReason = stall_reason;
+    const auto resp = traceSink->emitTrace(record);
+    recordTraceResult(resp);
+}
+
+void
+LpuStatsRoot::emitModuleTrace(
+    const char *module, const char *event, const char *policy,
+    DebugId debug_id, Tick cycle, LpuStatus status, LpuErrorCode error,
+    uint64_t payload_bytes, uint16_t retry_reason, uint16_t stall_reason)
+{
+    if (traceSink == nullptr || debug_id.tid == InvalidThreadID) {
+        return;
+    }
+
+    const Token token_bits = tokenFromDebugId(debug_id);
+    LpuTraceRecord record;
+    record.event.header.sourceModule = module;
+    record.event.header.destModule = "LpuTraceSink";
+    record.event.header.lifetime = PayloadLifetime::EvaluateOnly;
+    record.event.header.ownership = PayloadOwnership::CopiedBytes;
+    record.event.header.copyMovePolicy = policy;
+    record.event.header.tid = debug_id.tid;
+    record.event.header.seqNum = debug_id.seqNum;
+    record.event.header.debugId = debug_id;
+    record.event.cycle = cycle;
+    record.event.module = module;
+    record.event.event = event;
+    record.event.tid = debug_id.tid;
+    record.event.seqNum = debug_id.seqNum;
+    record.event.debugId = debug_id;
+    record.event.token = token_bits;
+    record.event.epoch = token_bits.validBits() ?
+        decodeToken(token_bits).epoch : 0;
+    record.event.descriptorId = debug_id.descriptorId;
+    record.event.status = status;
+    record.event.error = error;
+    record.event.payloadBytes = payload_bytes;
     record.event.retryReason = retry_reason;
     record.event.stallReason = stall_reason;
     const auto resp = traceSink->emitTrace(record);

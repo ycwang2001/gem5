@@ -6,6 +6,7 @@
 #include "base/logging.hh"
 #include "base/trace.hh"
 #include "debug/LpuScoreboard.hh"
+#include "sim/core.hh"
 #include "sim/serialize.hh"
 
 namespace gem5::lpu
@@ -345,14 +346,18 @@ RegGroupScoreboard::tryAcquireTensor(const RegGroupAcquireReq &req)
             if (conflict.blockingState == RegGroupState::PendingTensorDst) {
                 ++stats.tensorAcquireStallDst;
                 if (sharedStats != nullptr) {
-                    sharedStats->recordRegGroupStall(static_cast<uint16_t>(
-                        LpuRegGroupStallReason::PendingTensorDst));
+                    sharedStats->recordRegGroupStall(
+                        static_cast<uint16_t>(
+                            LpuRegGroupStallReason::PendingTensorDst),
+                        req.header.debugId, true, curTick());
                 }
             } else {
                 ++stats.tensorAcquireStallSrc;
                 if (sharedStats != nullptr) {
-                    sharedStats->recordRegGroupStall(static_cast<uint16_t>(
-                        LpuRegGroupStallReason::PendingTensorSrc));
+                    sharedStats->recordRegGroupStall(
+                        static_cast<uint16_t>(
+                            LpuRegGroupStallReason::PendingTensorSrc),
+                        req.header.debugId, true, curTick());
                 }
             }
         }
@@ -490,14 +495,18 @@ RegGroupScoreboard::checkRvvIssue(const RvvIssueCheckReq &req) const
             if (conflict.blockingState == RegGroupState::PendingTensorDst) {
                 ++const_cast<RegGroupStats &>(stats).rvvIssueStallDst;
                 if (sharedStats != nullptr) {
-                    sharedStats->recordRegGroupStall(static_cast<uint16_t>(
-                        LpuRegGroupStallReason::PendingTensorDst));
+                    sharedStats->recordRegGroupStall(
+                        static_cast<uint16_t>(
+                            LpuRegGroupStallReason::PendingTensorDst),
+                        req.header.debugId, true, curTick());
                 }
             } else {
                 ++const_cast<RegGroupStats &>(stats).rvvIssueStallSrc;
                 if (sharedStats != nullptr) {
-                    sharedStats->recordRegGroupStall(static_cast<uint16_t>(
-                        LpuRegGroupStallReason::PendingTensorSrc));
+                    sharedStats->recordRegGroupStall(
+                        static_cast<uint16_t>(
+                            LpuRegGroupStallReason::PendingTensorSrc),
+                        req.header.debugId, true, curTick());
                 }
             }
         }
@@ -507,7 +516,7 @@ RegGroupScoreboard::checkRvvIssue(const RvvIssueCheckReq &req) const
                 sharedStats->recordRegGroupStall(
                     static_cast<uint16_t>(
                         LpuRegGroupStallReason::MaskOverlap),
-                    false);
+                    req.header.debugId, false, curTick());
             }
         }
         if (lmul_involved) {
@@ -516,7 +525,7 @@ RegGroupScoreboard::checkRvvIssue(const RvvIssueCheckReq &req) const
                 sharedStats->recordRegGroupStall(
                     static_cast<uint16_t>(
                         LpuRegGroupStallReason::LmulOverlap),
-                    false);
+                    req.header.debugId, false, curTick());
             }
         }
         DPRINTF(LpuScoreboard,

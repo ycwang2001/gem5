@@ -204,6 +204,57 @@ TEST(LpuStatsRootTest, AsyncFaultEmitsTrace)
     EXPECT_EQ(stats.trace.recordsDropped.value(), 0);
 }
 
+TEST(LpuStatsRootTest, ModuleStatsEmitTrace)
+{
+    statistics::Group stats_parent{nullptr};
+    LpuStatsRoot stats{&stats_parent};
+    LpuTraceSink trace_sink{
+        makeLpuTraceConfig(true, "jsonl", true, false, 16)};
+    stats.setTraceSink(&trace_sink);
+
+    const Token token{encodeToken(
+        TokenBits{CompletionEngine::Mma, 5, 2, 0, 0})};
+    DebugId debug_id;
+    debug_id.tid = 0;
+    debug_id.seqNum = 9;
+    debug_id.tokenBits = token.bits;
+    debug_id.descriptorId = 0xfeed;
+
+    stats.recordSramAdmission(
+        LpuSramSpace::Smem, 1, LpuStatus::Accept, 0, 32,
+        debug_id, 10);
+    stats.recordSramAdmission(
+        LpuSramSpace::Tmem, 2, LpuStatus::Replay, 3, 64,
+        debug_id, 11);
+    stats.recordRegGroupStall(4, debug_id, true, 12);
+    stats.recordEngineBytes(
+        LpuEngineKind::Dma, LpuEngineDirection::Dir0, 128,
+        debug_id, 13);
+    stats.recordEngineBytes(
+        LpuEngineKind::Tcp, LpuEngineDirection::Dir1, 256,
+        debug_id, 14);
+    stats.recordEngineBytes(
+        LpuEngineKind::Ldst, LpuEngineDirection::Dir0, 512,
+        debug_id, 15);
+    stats.recordMmaMicrotileIssue(debug_id, 16, 2048);
+    stats.recordM64ActiveStart(100, debug_id);
+    stats.recordM64ActiveStart(
+        164, debug_id, LpuM64SlipReason::SchedulerFairness);
+
+    EXPECT_EQ(stats.smem.bytesByClient[1].value(), 32);
+    EXPECT_EQ(stats.tmem.bytesByClient[2].value(), 64);
+    EXPECT_EQ(stats.tmem.replayByReason[3].value(), 1);
+    EXPECT_EQ(stats.reggroup.stallByReason[4].value(), 1);
+    EXPECT_EQ(stats.dma.bytesByDirection[0].value(), 128);
+    EXPECT_EQ(stats.tcp.bytesByDirection[1].value(), 256);
+    EXPECT_EQ(stats.ldst.bytesByDirection[0].value(), 512);
+    EXPECT_EQ(stats.mma.microtilesIssued.value(), 1);
+    EXPECT_EQ(trace_sink.emitted(), 8);
+    EXPECT_EQ(trace_sink.dropped(), 0);
+    EXPECT_EQ(stats.trace.recordsEmitted.value(), 8);
+    EXPECT_EQ(stats.trace.recordsDropped.value(), 0);
+}
+
 TEST(LpuTraceSinkTest, NonBlockingDropAndConfigScrub)
 {
     auto config = makeLpuTraceConfig(true, "jsonl", false, false, 1);
