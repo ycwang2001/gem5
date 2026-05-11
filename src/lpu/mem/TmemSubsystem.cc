@@ -7,7 +7,6 @@
 #include "base/logging.hh"
 #include "base/trace.hh"
 #include "debug/LpuTMEM.hh"
-#include "sim/core.hh"
 #include "sim/serialize.hh"
 
 namespace gem5::lpu
@@ -433,7 +432,7 @@ TmemSubsystem::recordSharedAdmission(
     }
     sharedStats->recordSramAdmission(
         LpuSramSpace::Tmem, static_cast<uint16_t>(req.clientId), status,
-        reason, req.bytes, req.debugId, curTick());
+        reason, req.bytes, req.debugId);
 }
 
 TmemAdmission
@@ -907,6 +906,10 @@ TmemSubsystem::commitWrite(
     stats.bytesWrittenByClient[client] += req.bytes;
     stats.bytesByGroupDirection[projection.decodedGroup * 2 + 1] +=
         req.bytes;
+    if (sharedStats != nullptr) {
+        sharedStats->recordTmemGroupDirectionBytes(
+            projection.decodedGroup, LpuEngineDirection::Dir1, req.bytes);
+    }
     if (req.accessKind == TmemAccessKind::MmaDWrite) {
         stats.dDrainBytes += req.bytes;
     }
@@ -935,6 +938,10 @@ TmemSubsystem::enqueueResp(TmemAccessResp &&resp)
     ++stats.respDoneOk;
     stats.bytesReadByClient[client] += queued.bytes;
     stats.bytesByGroupDirection[group * 2] += queued.bytes;
+    if (sharedStats != nullptr) {
+        sharedStats->recordTmemGroupDirectionBytes(
+            group, LpuEngineDirection::Dir0, queued.bytes);
+    }
     if (queued.clientId == TmemClientId::MmaCFill) {
         stats.cFillBytes += queued.bytes;
     }

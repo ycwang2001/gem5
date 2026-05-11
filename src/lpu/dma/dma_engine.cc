@@ -181,7 +181,7 @@ DmaEngine::applyStats(const CommitDelta &delta)
             if (delta.hasDebugId) {
                 sharedStats->recordEngineBytes(
                     LpuEngineKind::Dma, LpuEngineDirection::Dir0,
-                    delta.g2sBytes, delta.debugId, curTick());
+                    delta.g2sBytes, delta.debugId);
             } else {
                 sharedStats->recordEngineBytes(
                     LpuEngineKind::Dma, LpuEngineDirection::Dir0,
@@ -192,7 +192,7 @@ DmaEngine::applyStats(const CommitDelta &delta)
             if (delta.hasDebugId) {
                 sharedStats->recordEngineBytes(
                     LpuEngineKind::Dma, LpuEngineDirection::Dir1,
-                    delta.s2gBytes, delta.debugId, curTick());
+                    delta.s2gBytes, delta.debugId);
             } else {
                 sharedStats->recordEngineBytes(
                     LpuEngineKind::Dma, LpuEngineDirection::Dir1,

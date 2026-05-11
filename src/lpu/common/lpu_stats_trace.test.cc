@@ -78,6 +78,7 @@ TEST(LpuStatsRootTest, RequiredCountersCanBeRecorded)
         LpuSramSpace::Smem, 1, LpuStatus::Replay, 2, 32);
     stats.recordSramAdmission(
         LpuSramSpace::Tmem, 1, LpuStatus::Reject, 3, 64);
+    stats.recordTmemGroupDirectionBytes(2, LpuEngineDirection::Dir1, 512);
     stats.recordRegGroupStall(4);
     stats.recordEngineBytes(
         LpuEngineKind::Dma, LpuEngineDirection::Dir0, 128);
@@ -107,6 +108,7 @@ TEST(LpuStatsRootTest, RequiredCountersCanBeRecorded)
     EXPECT_EQ(stats.smem.replayByReason[2].value(), 1);
     EXPECT_EQ(stats.tmem.bytesByClient[1].value(), 64);
     EXPECT_EQ(stats.tmem.rejectByReason[3].value(), 1);
+    EXPECT_EQ(stats.tmem.bytesByGroupDirection[5].value(), 512);
     EXPECT_EQ(stats.reggroup.stallByReason[4].value(), 1);
     EXPECT_EQ(stats.dma.bytesByDirection[0].value(), 128);
     EXPECT_EQ(stats.tcp.bytesByDirection[1].value(), 256);

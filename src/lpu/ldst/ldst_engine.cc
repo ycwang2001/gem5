@@ -5,7 +5,6 @@
 #include "base/logging.hh"
 #include "base/trace.hh"
 #include "debug/LpuLDST.hh"
-#include "sim/core.hh"
 
 namespace gem5::lpu
 {
@@ -189,7 +188,7 @@ LdstEngine::applyStats(const CommitDelta &delta)
             if (delta.hasDebugId) {
                 sharedStats->recordEngineBytes(
                     LpuEngineKind::Ldst, LpuEngineDirection::Dir0,
-                    delta.tldBytes, delta.debugId, curTick());
+                    delta.tldBytes, delta.debugId);
             } else {
                 sharedStats->recordEngineBytes(
                     LpuEngineKind::Ldst, LpuEngineDirection::Dir0,
@@ -200,7 +199,7 @@ LdstEngine::applyStats(const CommitDelta &delta)
             if (delta.hasDebugId) {
                 sharedStats->recordEngineBytes(
                     LpuEngineKind::Ldst, LpuEngineDirection::Dir1,
-                    delta.tstBytes, delta.debugId, curTick());
+                    delta.tstBytes, delta.debugId);
             } else {
                 sharedStats->recordEngineBytes(
                     LpuEngineKind::Ldst, LpuEngineDirection::Dir1,

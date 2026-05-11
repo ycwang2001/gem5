@@ -8,7 +8,6 @@
 #include "base/logging.hh"
 #include "base/trace.hh"
 #include "debug/LpuSMEM.hh"
-#include "sim/core.hh"
 
 namespace gem5::lpu
 {
@@ -561,7 +560,7 @@ SmemSubsystem::recordSharedAdmission(
     }
     sharedStats->recordSramAdmission(
         LpuSramSpace::Smem, static_cast<uint16_t>(req.clientId), status,
-        reason, req.bytes, req.debugId, curTick());
+        reason, req.bytes, req.debugId);
 }
 
 void

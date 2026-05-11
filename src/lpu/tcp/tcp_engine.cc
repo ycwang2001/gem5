@@ -5,7 +5,6 @@
 #include "base/logging.hh"
 #include "base/trace.hh"
 #include "debug/LpuTCP.hh"
-#include "sim/core.hh"
 #include "sim/serialize.hh"
 
 namespace gem5::lpu
@@ -308,7 +307,7 @@ TcpEngine::applyStats(const CommitDelta &delta)
             if (delta.hasDebugId) {
                 sharedStats->recordEngineBytes(
                     LpuEngineKind::Tcp, LpuEngineDirection::Dir0,
-                    delta.s2tBytes, delta.debugId, curTick());
+                    delta.s2tBytes, delta.debugId);
             } else {
                 sharedStats->recordEngineBytes(
                     LpuEngineKind::Tcp, LpuEngineDirection::Dir0,
@@ -319,7 +318,7 @@ TcpEngine::applyStats(const CommitDelta &delta)
             if (delta.hasDebugId) {
                 sharedStats->recordEngineBytes(
                     LpuEngineKind::Tcp, LpuEngineDirection::Dir1,
-                    delta.t2sBytes, delta.debugId, curTick());
+                    delta.t2sBytes, delta.debugId);
             } else {
                 sharedStats->recordEngineBytes(
                     LpuEngineKind::Tcp, LpuEngineDirection::Dir1,

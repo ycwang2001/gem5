@@ -1,6 +1,7 @@
 #include "lpu/common/lpu_stats.hh"
 
 #include <algorithm>
+#include <string>
 
 namespace gem5::lpu
 {
@@ -11,6 +12,7 @@ namespace
 constexpr unsigned numXtmOpcodes = 10;
 constexpr unsigned defaultReasonBins = 16;
 constexpr unsigned sramClientBins = 8;
+constexpr unsigned tmemDecodedGroups = 4;
 
 const char *
 tokenTraceEventName(LpuTokenTransition transition)
@@ -262,6 +264,23 @@ LpuSramStats::LpuSramStats(statistics::Group *parent, const char *name)
     rejectByReason.init(defaultReasonBins);
 }
 
+LpuTmemStats::LpuTmemStats(statistics::Group *parent)
+    : LpuSramStats(parent, "tmem"),
+      bytesByGroupDirection(this, "bytesByGroupDirection",
+                            statistics::units::Byte::get(),
+                            "TMEM bytes by decoded group and direction")
+{
+    bytesByGroupDirection.init(tmemDecodedGroups *
+                               static_cast<unsigned>(
+                                   LpuEngineDirection::NumDirections));
+    for (unsigned group = 0; group < tmemDecodedGroups; ++group) {
+        bytesByGroupDirection.subname(
+            group * 2, "BG" + std::to_string(group) + "Read");
+        bytesByGroupDirection.subname(
+            group * 2 + 1, "BG" + std::to_string(group) + "Write");
+    }
+}
+
 LpuRegGroupStats::LpuRegGroupStats(statistics::Group *parent)
     : statistics::Group(parent, "reggroup"),
       stallByReason(this, "stallByReason", statistics::units::Count::get(),
@@ -338,7 +357,7 @@ LpuStatsRoot::LpuStatsRoot(statistics::Group *parent)
     : o3(parent),
       token(parent),
       smem(parent, "smem"),
-      tmem(parent, "tmem"),
+      tmem(parent),
       reggroup(parent),
       dma(parent, "dma"),
       tcp(parent, "tcp"),
@@ -535,6 +554,20 @@ LpuStatsRoot::recordSramAdmission(
         sramModuleName(space), sramTraceEventName(status),
         "sram-admission-trace", debug_id, cycle, status,
         traceErrorForStatus(status), bytes, retry_reason, stall_reason);
+}
+
+void
+LpuStatsRoot::recordTmemGroupDirectionBytes(
+    uint8_t decoded_group, LpuEngineDirection direction, uint64_t bytes)
+{
+    if (decoded_group >= tmemDecodedGroups ||
+        direction >= LpuEngineDirection::NumDirections) {
+        return;
+    }
+    const auto index = decoded_group *
+        static_cast<unsigned>(LpuEngineDirection::NumDirections) +
+        static_cast<unsigned>(direction);
+    tmem.bytesByGroupDirection[index] += bytes;
 }
 
 void

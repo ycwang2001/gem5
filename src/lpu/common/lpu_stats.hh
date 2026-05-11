@@ -139,6 +139,13 @@ struct LpuSramStats : public statistics::Group
     statistics::Scalar dualLaneGrants;
 };
 
+struct LpuTmemStats : public LpuSramStats
+{
+    explicit LpuTmemStats(statistics::Group *parent);
+
+    statistics::Vector bytesByGroupDirection;
+};
+
 struct LpuRegGroupStats : public statistics::Group
 {
     explicit LpuRegGroupStats(statistics::Group *parent);
@@ -211,6 +218,8 @@ struct LpuStatsRoot
         LpuSramSpace space, uint16_t client, LpuStatus status,
         uint16_t reason, uint64_t bytes, DebugId debug_id,
         Tick cycle = 0);
+    void recordTmemGroupDirectionBytes(
+        uint8_t decoded_group, LpuEngineDirection direction, uint64_t bytes);
     void recordRegGroupStall(uint16_t reason, bool count_o3 = true);
     void recordRegGroupStall(
         uint16_t reason, DebugId debug_id, bool count_o3 = true,
@@ -238,7 +247,7 @@ struct LpuStatsRoot
     LpuO3Stats o3;
     LpuTokenStats token;
     LpuSramStats smem;
-    LpuSramStats tmem;
+    LpuTmemStats tmem;
     LpuRegGroupStats reggroup;
     LpuEngineStats dma;
     LpuEngineStats tcp;

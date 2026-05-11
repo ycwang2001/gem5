@@ -285,6 +285,7 @@ TEST(TmemSubsystemSharedStatsTest, RecordsAdmissionStatusBytesAndDualLane)
                   static_cast<unsigned>(TmemClientId::BackendUnitTest)]
                   .value(),
               512);
+    EXPECT_EQ(shared_stats.tmem.bytesByGroupDirection[0].value(), 512);
 
     auto low_resp = tmem.takeResp(TmemClientId::BackendUnitTest);
     auto high_resp = tmem.takeResp(TmemClientId::BackendUnitTest);
@@ -292,6 +293,13 @@ TEST(TmemSubsystemSharedStatsTest, RecordsAdmissionStatusBytesAndDualLane)
     EXPECT_TRUE(high_resp.has_value());
     tmem.commitTick();
     EXPECT_EQ(shared_stats.tmem.dualLaneGrants.value(), 1);
+
+    auto write = makeResolvedReq(
+        TmemOp::Write, range, 512, MaxRequestBytes, tmemLinearLayoutRow());
+    admission = tmem.tryAcceptResolved(write);
+    EXPECT_EQ(admission.status, LpuStatus::Accept);
+    tmem.commitTick();
+    EXPECT_EQ(shared_stats.tmem.bytesByGroupDirection[1].value(), 256);
 
     auto first = makeResolvedReq(
         TmemOp::Read, range, 0, MaxRequestBytes, tmemLinearLayoutRow(0));

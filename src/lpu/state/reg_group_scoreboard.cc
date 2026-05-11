@@ -6,7 +6,6 @@
 #include "base/logging.hh"
 #include "base/trace.hh"
 #include "debug/LpuScoreboard.hh"
-#include "sim/core.hh"
 #include "sim/serialize.hh"
 
 namespace gem5::lpu
@@ -349,7 +348,7 @@ RegGroupScoreboard::tryAcquireTensor(const RegGroupAcquireReq &req)
                     sharedStats->recordRegGroupStall(
                         static_cast<uint16_t>(
                             LpuRegGroupStallReason::PendingTensorDst),
-                        req.header.debugId, true, curTick());
+                        req.header.debugId);
                 }
             } else {
                 ++stats.tensorAcquireStallSrc;
@@ -357,7 +356,7 @@ RegGroupScoreboard::tryAcquireTensor(const RegGroupAcquireReq &req)
                     sharedStats->recordRegGroupStall(
                         static_cast<uint16_t>(
                             LpuRegGroupStallReason::PendingTensorSrc),
-                        req.header.debugId, true, curTick());
+                        req.header.debugId);
                 }
             }
         }
@@ -498,7 +497,7 @@ RegGroupScoreboard::checkRvvIssue(const RvvIssueCheckReq &req) const
                     sharedStats->recordRegGroupStall(
                         static_cast<uint16_t>(
                             LpuRegGroupStallReason::PendingTensorDst),
-                        req.header.debugId, true, curTick());
+                        req.header.debugId);
                 }
             } else {
                 ++const_cast<RegGroupStats &>(stats).rvvIssueStallSrc;
@@ -506,7 +505,7 @@ RegGroupScoreboard::checkRvvIssue(const RvvIssueCheckReq &req) const
                     sharedStats->recordRegGroupStall(
                         static_cast<uint16_t>(
                             LpuRegGroupStallReason::PendingTensorSrc),
-                        req.header.debugId, true, curTick());
+                        req.header.debugId);
                 }
             }
         }
@@ -516,7 +515,7 @@ RegGroupScoreboard::checkRvvIssue(const RvvIssueCheckReq &req) const
                 sharedStats->recordRegGroupStall(
                     static_cast<uint16_t>(
                         LpuRegGroupStallReason::MaskOverlap),
-                    req.header.debugId, false, curTick());
+                    req.header.debugId, false);
             }
         }
         if (lmul_involved) {
@@ -525,7 +524,7 @@ RegGroupScoreboard::checkRvvIssue(const RvvIssueCheckReq &req) const
                 sharedStats->recordRegGroupStall(
                     static_cast<uint16_t>(
                         LpuRegGroupStallReason::LmulOverlap),
-                    req.header.debugId, false, curTick());
+                    req.header.debugId, false);
             }
         }
         DPRINTF(LpuScoreboard,
