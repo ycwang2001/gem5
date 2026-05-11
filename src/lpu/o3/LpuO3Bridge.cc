@@ -107,7 +107,7 @@ retryLater(XtmCommitStallReason stall_reason)
 }
 
 XtmO3Response
-syncFault(const XtmO3Command &cmd, const std::string &reason)
+makeSyncFault(const XtmO3Command &cmd, const std::string &reason)
 {
     XtmO3Response response;
     response.result = XtmO3Result::SyncFault;
@@ -1334,6 +1334,13 @@ LpuO3Bridge::recordAccepted(
     record.accepted = true;
     owner.stats.recordO3Accept(cmd, token);
     acceptedResponses[{cmd.tid, cmd.seqNum}] = resp;
+}
+
+XtmO3Response
+LpuO3Bridge::syncFault(const XtmO3Command &cmd, const std::string &reason)
+{
+    owner.stats.recordSyncReject(cmd);
+    return makeSyncFault(cmd, reason);
 }
 
 void

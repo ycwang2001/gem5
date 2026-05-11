@@ -234,6 +234,11 @@ struct LpuStatsRoot
     statistics::Vector asyncFaultsByModule;
 
   private:
+    void emitO3Trace(
+        const XtmO3Command &cmd, const char *event, LpuStatus status,
+        LpuErrorCode error, Token token, uint16_t retry_reason,
+        uint16_t stall_reason);
+
     LpuTraceSink *traceSink = nullptr;
     bool hasLastM64Start = false;
     Tick lastM64Start = 0;

@@ -118,6 +118,37 @@ TEST(LpuStatsRootTest, RequiredCountersCanBeRecorded)
     EXPECT_EQ(stats.o3.asyncFaultsNoSquash.value(), 1);
 }
 
+TEST(LpuStatsRootTest, O3EventsEmitTrace)
+{
+    statistics::Group stats_parent{nullptr};
+    LpuStatsRoot stats{&stats_parent};
+    LpuTraceSink trace_sink{
+        makeLpuTraceConfig(true, "jsonl", true, false, 8)};
+    stats.setTraceSink(&trace_sink);
+
+    const auto cmd = xtmCommand(XtmOpcode::Tcp);
+    const Token token{encodeToken(
+        TokenBits{CompletionEngine::Tcp, 2, 1, 0, 0})};
+
+    stats.recordO3CommitAttempt(cmd);
+    stats.recordRobHeadRetry(
+        cmd, XtmCommitStallReason::CompletionSlotUnavailable);
+    stats.recordO3Accept(cmd, token);
+    stats.recordSyncReject(cmd);
+
+    EXPECT_EQ(stats.o3.xtmIssued.value(), 1);
+    EXPECT_EQ(stats.o3.xtmRobHeadRetries.value(), 1);
+    EXPECT_EQ(stats.o3.xtmAccepted.value(), 1);
+    EXPECT_EQ(stats.o3.tokenAllocAtAccept.value(), 1);
+    EXPECT_EQ(stats.o3.syncRejectByOpcode[
+                  static_cast<unsigned>(XtmOpcode::Tcp)].value(),
+              1);
+    EXPECT_EQ(trace_sink.emitted(), 4);
+    EXPECT_EQ(trace_sink.dropped(), 0);
+    EXPECT_EQ(stats.trace.recordsEmitted.value(), 4);
+    EXPECT_EQ(stats.trace.recordsDropped.value(), 0);
+}
+
 TEST(LpuStatsRootTest, TokenLifecycleEmitsTrace)
 {
     statistics::Group stats_parent{nullptr};

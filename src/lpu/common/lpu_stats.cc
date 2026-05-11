@@ -66,6 +66,18 @@ asyncFaultModuleName(LpuAsyncFaultModule module)
     return "CompletionTable";
 }
 
+DebugId
+debugIdForXtm(const XtmO3Command &cmd, Token token_bits)
+{
+    DebugId debug_id;
+    debug_id.tid = cmd.tid;
+    debug_id.seqNum = cmd.seqNum;
+    debug_id.tokenBits = token_bits.bits;
+    debug_id.descriptorId = cmd.rs1;
+    debug_id.moduleId = static_cast<uint32_t>(cmd.opcode);
+    return debug_id;
+}
+
 void
 initDirectionVector(statistics::Vector &stat)
 {
@@ -294,15 +306,16 @@ LpuStatsRoot::setTraceSink(LpuTraceSink *sink)
 void
 LpuStatsRoot::recordO3CommitAttempt(const XtmO3Command &cmd)
 {
-    (void)cmd;
     ++o3.xtmIssued;
+    emitO3Trace(
+        cmd, "o3_commit_attempt", LpuStatus::Accept, LpuErrorCode::None,
+        Token{}, 0, 0);
 }
 
 void
 LpuStatsRoot::recordRobHeadRetry(
     const XtmO3Command &cmd, XtmCommitStallReason reason)
 {
-    (void)cmd;
     ++o3.xtmRobHeadRetries;
     const auto mapped = mapXtmStallReason(reason);
     if (mapped == LpuO3CommitStallReason::TwaitNotVisible) {
@@ -312,16 +325,21 @@ LpuStatsRoot::recordRobHeadRetry(
     } else {
         ++o3.commitStallAccept;
     }
+    emitO3Trace(
+        cmd, "o3_retry", LpuStatus::Stall, LpuErrorCode::None, Token{},
+        static_cast<uint16_t>(reason), static_cast<uint16_t>(mapped));
 }
 
 void
 LpuStatsRoot::recordO3Accept(const XtmO3Command &cmd, Token token_bits)
 {
-    (void)cmd;
     ++o3.xtmAccepted;
     if (token_bits.validBits()) {
         ++o3.tokenAllocAtAccept;
     }
+    emitO3Trace(
+        cmd, "o3_accept", LpuStatus::Accept, LpuErrorCode::None,
+        token_bits, 0, 0);
 }
 
 void
@@ -331,6 +349,9 @@ LpuStatsRoot::recordSyncReject(const XtmO3Command &cmd)
     if (index < numXtmOpcodes) {
         ++o3.syncRejectByOpcode[index];
     }
+    emitO3Trace(
+        cmd, "o3_sync_fault", LpuStatus::Reject,
+        LpuErrorCode::InvalidDescriptor, Token{}, 0, 0);
 }
 
 void
@@ -521,6 +542,44 @@ LpuStatsRoot::recordAsyncFault(
         const auto resp = traceSink->emitTrace(record);
         recordTraceResult(resp);
     }
+}
+
+void
+LpuStatsRoot::emitO3Trace(
+    const XtmO3Command &cmd, const char *event, LpuStatus status,
+    LpuErrorCode error, Token token_bits, uint16_t retry_reason,
+    uint16_t stall_reason)
+{
+    if (traceSink == nullptr) {
+        return;
+    }
+
+    const auto debug_id = debugIdForXtm(cmd, token_bits);
+    LpuTraceRecord record;
+    record.event.header.sourceModule = "LpuO3Bridge";
+    record.event.header.destModule = "LpuTraceSink";
+    record.event.header.lifetime = PayloadLifetime::EvaluateOnly;
+    record.event.header.ownership = PayloadOwnership::CopiedBytes;
+    record.event.header.copyMovePolicy = "o3-trace";
+    record.event.header.tid = cmd.tid;
+    record.event.header.contextId = cmd.contextId;
+    record.event.header.seqNum = cmd.seqNum;
+    record.event.header.debugId = debug_id;
+    record.event.module = "LpuO3Bridge";
+    record.event.event = event;
+    record.event.tid = cmd.tid;
+    record.event.seqNum = cmd.seqNum;
+    record.event.debugId = debug_id;
+    record.event.token = token_bits;
+    record.event.epoch = token_bits.validBits() ?
+        decodeToken(token_bits).epoch : 0;
+    record.event.descriptorId = debug_id.descriptorId;
+    record.event.status = status;
+    record.event.error = error;
+    record.event.retryReason = retry_reason;
+    record.event.stallReason = stall_reason;
+    const auto resp = traceSink->emitTrace(record);
+    recordTraceResult(resp);
 }
 
 void

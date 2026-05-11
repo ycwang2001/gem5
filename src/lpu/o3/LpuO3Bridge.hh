@@ -1,6 +1,7 @@
 #ifndef __LPU_O3_LPU_O3_BRIDGE_HH__
 #define __LPU_O3_LPU_O3_BRIDGE_HH__
 
+#include <string>
 #include <unordered_map>
 
 #include "lpu/common/LpuTypes.hh"
@@ -88,6 +89,8 @@ class LpuO3Bridge
     void recordAccepted(const XtmO3Command &cmd, const XtmO3Response &resp);
     void recordAccepted(
         const XtmO3Command &cmd, const XtmO3Response &resp, Token token);
+    XtmO3Response syncFault(
+        const XtmO3Command &cmd, const std::string &reason);
     void eraseRobKey(ThreadID tid, InstSeqNum seq_num);
     void scheduleOwnerTick();
     CompletionReserveReq makeReserveReq(
