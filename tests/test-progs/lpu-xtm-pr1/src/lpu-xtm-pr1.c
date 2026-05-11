@@ -42,6 +42,7 @@ static volatile uint64_t youngerSquashGateDenominator = 97;
 #define LPU_TCP_DESC_ADDR LPU_SMEM_BASE
 #define LPU_TCP_DATA_ADDR (LPU_SMEM_BASE + 0x1000ULL)
 #define LPU_MMA_DESC_ADDR (LPU_SMEM_BASE + 0x2000ULL)
+#define LPU_MMA_DESC2_ADDR (LPU_SMEM_BASE + 0x2400ULL)
 #define LPU_MMA_A_ADDR (LPU_SMEM_BASE + 0x3000ULL)
 #define LPU_MMA_B_ADDR (LPU_SMEM_BASE + 0x3200ULL)
 #define LPU_MMA_RESULT_ADDR (LPU_SMEM_BASE + 0x4000ULL)
@@ -107,6 +108,31 @@ emitPr18Failure(int status)
     char buf[32];
     uint32_t pos = 0;
     const char prefix[] = "pr18-fail-";
+    for (uint32_t i = 0; i < sizeof(prefix) - 1; ++i) {
+        buf[pos++] = prefix[i];
+    }
+
+    uint32_t value = (uint32_t)status;
+    char digits[10];
+    uint32_t digits_len = 0;
+    do {
+        digits[digits_len++] = (char)('0' + (value % 10U));
+        value /= 10U;
+    } while (value != 0U && digits_len < sizeof(digits));
+    while (digits_len != 0U) {
+        buf[pos++] = digits[--digits_len];
+    }
+    buf[pos++] = '\n';
+    (void)write(1, buf, pos);
+    return status;
+}
+
+static int
+emitPr19Failure(int status)
+{
+    char buf[32];
+    uint32_t pos = 0;
+    const char prefix[] = "pr19-fail-";
     for (uint32_t i = 0; i < sizeof(prefix) - 1; ++i) {
         buf[pos++] = prefix[i];
     }
@@ -232,10 +258,10 @@ writeLdstDesc(uint32_t taddr, uint32_t tmem_offset, uint32_t elem_count)
 }
 
 static void
-writeMmaDescShape(uint32_t shape_id, uint32_t a_saddr, uint32_t b_saddr,
-                  uint32_t d_taddr)
+writeMmaDescShapeAt(uint64_t desc_addr, uint32_t shape_id, uint32_t a_saddr,
+                    uint32_t b_saddr, uint32_t d_taddr)
 {
-    volatile uint32_t *desc = (volatile uint32_t *)LPU_MMA_DESC_ADDR;
+    volatile uint32_t *desc = (volatile uint32_t *)desc_addr;
 
     for (uint32_t i = 0; i < 16; ++i) {
         desc[i] = 0;
@@ -249,6 +275,14 @@ writeMmaDescShape(uint32_t shape_id, uint32_t a_saddr, uint32_t b_saddr,
     desc[8] = 256;
     desc[9] = 256;
     desc[10] = 256;
+}
+
+static void
+writeMmaDescShape(uint32_t shape_id, uint32_t a_saddr, uint32_t b_saddr,
+                  uint32_t d_taddr)
+{
+    writeMmaDescShapeAt(
+        LPU_MMA_DESC_ADDR, shape_id, a_saddr, b_saddr, d_taddr);
 }
 
 static void
@@ -1050,6 +1084,53 @@ runPr17M64Gemm(void)
 }
 
 static int
+runPr19M64NoConflict(void)
+{
+    uint64_t first_d_taddr = xtmTalloc(TADDR_ACC_REQUEST_LOG2_16KB);
+    uint64_t second_d_taddr = xtmTalloc(TADDR_ACC_REQUEST_LOG2_16KB);
+    if (first_d_taddr == 0 || second_d_taddr == 0 ||
+        (first_d_taddr & TADDR_KIND_MASK) != TADDR_KIND_V12 ||
+        (second_d_taddr & TADDR_KIND_MASK) != TADDR_KIND_V12 ||
+        ((first_d_taddr >> 24) & 0x3ULL) != 1 ||
+        ((second_d_taddr >> 24) & 0x3ULL) != 1 ||
+        first_d_taddr == second_d_taddr) {
+        return emitPr19Failure(56);
+    }
+
+    fillMmaInputs();
+
+    writeMmaDescShapeAt(
+        LPU_MMA_DESC_ADDR, 0x0100U,
+        (uint32_t)(LPU_MMA_A_ADDR - LPU_SMEM_BASE),
+        (uint32_t)(LPU_MMA_B_ADDR - LPU_SMEM_BASE),
+        (uint32_t)first_d_taddr);
+    xtmTfenceDesc();
+    uint64_t first_token = xtmTmmaLaunch(LPU_MMA_DESC_ADDR);
+    if (first_token == 0) {
+        return emitPr19Failure(57);
+    }
+
+    writeMmaDescShapeAt(
+        LPU_MMA_DESC2_ADDR, 0x0100U,
+        (uint32_t)(LPU_MMA_A_ADDR - LPU_SMEM_BASE),
+        (uint32_t)(LPU_MMA_B_ADDR - LPU_SMEM_BASE),
+        (uint32_t)second_d_taddr);
+    xtmTfenceDesc();
+    uint64_t second_token = xtmTmmaLaunch(LPU_MMA_DESC2_ADDR);
+    if (second_token == 0) {
+        return emitPr19Failure(58);
+    }
+
+    xtmTwait(first_token);
+    xtmTwait(second_token);
+
+    xtmTfree(first_d_taddr);
+    xtmTfree(second_d_taddr);
+    emitMsg("pr19-m64-no-conflict-ok\n");
+    return 0;
+}
+
+static int
 runPr18RvvSmoke(void)
 {
     uint64_t vl = 0;
@@ -1494,6 +1575,9 @@ main(int argc, char **argv)
     }
     if (strcmp(mode, "pr18-flash-attn") == 0) {
         return runPr18FlashAttention();
+    }
+    if (strcmp(mode, "pr19-m64-no-conflict") == 0) {
+        return runPr19M64NoConflict();
     }
     if (strcmp(mode, "pr4-stale-tfree") == 0) {
         return runPr4StaleTfreeFault();

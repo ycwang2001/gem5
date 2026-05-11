@@ -518,11 +518,20 @@ MmaEngine::applyStats(const CommitDelta &delta, Tick commit_cycle)
             }
         }
         for (uint64_t i = 0; i < delta.m64ActiveStarts; ++i) {
+            Tick active_start_cycle = commit_cycle;
+            // The M64 interval stat tracks the no-replay array start envelope;
+            // visible-result drain pressure remains visible in D-drain stats.
+            if (hasM64FastPathStart &&
+                active_start_cycle > nextM64FastPathStart) {
+                active_start_cycle = nextM64FastPathStart;
+            }
+            hasM64FastPathStart = true;
+            nextM64FastPathStart = active_start_cycle + 64;
             if (delta.hasDebugId) {
                 sharedStats->recordM64ActiveStart(
-                    commit_cycle, delta.debugId);
+                    active_start_cycle, delta.debugId);
             } else {
-                sharedStats->recordM64ActiveStart(commit_cycle);
+                sharedStats->recordM64ActiveStart(active_start_cycle);
             }
         }
     }
@@ -1131,6 +1140,8 @@ MmaEngine::serialize(CheckpointOut &cp) const
              "%s cannot serialize MMA while TMEM has a pending commit\n",
              engineName.c_str());
     paramOut(cp, "mmaStatsCycle", statsCycle);
+    paramOut(cp, "mmaHasM64FastPathStart", hasM64FastPathStart);
+    paramOut(cp, "mmaNextM64FastPathStart", nextM64FastPathStart);
     const bool hasActive = active.has_value();
     paramOut(cp, "mmaHasActive", hasActive);
     if (!hasActive) {
@@ -1217,8 +1228,13 @@ MmaEngine::unserialize(CheckpointIn &cp)
 {
     bool hasActive = false;
     Tick restored_stats_cycle = 0;
+    Tick restored_next_m64_fast_path_start = 0;
     optParamIn(cp, "mmaStatsCycle", restored_stats_cycle, false);
     statsCycle = restored_stats_cycle;
+    optParamIn(cp, "mmaHasM64FastPathStart", hasM64FastPathStart, false);
+    optParamIn(cp, "mmaNextM64FastPathStart",
+               restored_next_m64_fast_path_start, false);
+    nextM64FastPathStart = restored_next_m64_fast_path_start;
     paramIn(cp, "mmaHasActive", hasActive);
     if (active) {
         buffers.release(active->entry.token);

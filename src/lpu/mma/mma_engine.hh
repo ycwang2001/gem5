@@ -181,6 +181,8 @@ class MmaEngine : public LpuClockedModule
     PendingCommit pendingCommit;
     MmaStats stats;
     Tick statsCycle = 0;
+    bool hasM64FastPathStart = false;
+    Tick nextM64FastPathStart = 0;
     LpuStatsRoot *sharedStats = nullptr;
 };
 
