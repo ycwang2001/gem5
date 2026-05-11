@@ -76,6 +76,7 @@ constexpr std::array<GrantClass, 8> priorityOrder = {
 };
 
 constexpr std::size_t tcpRawDescBytes = 32;
+constexpr std::size_t mmaRawDescBytes = 96;
 
 struct LayoutRowCheckpointVectors
 {
@@ -1190,7 +1191,34 @@ TensorScheduler::serialize(CheckpointOut &cp) const
     std::vector<uint64_t> queueTcpOwnership;
     LayoutRowCheckpointVectors queueTcpSmemLayoutRow;
     LayoutRowCheckpointVectors queueTcpTmemLayoutRow;
-
+    std::vector<uint64_t> queueMmaPayloadPresent;
+    std::vector<uint64_t> queueMmaDescriptorId;
+    std::vector<uint64_t> queueMmaDescriptorDigest;
+    std::vector<uint64_t> queueMmaRawDesc;
+    std::vector<uint64_t> queueMmaShapeId;
+    std::vector<uint64_t> queueMmaDotKind;
+    std::vector<uint64_t> queueMmaAccMode;
+    std::vector<uint64_t> queueMmaASource;
+    std::vector<uint64_t> queueMmaBSource;
+    std::vector<uint64_t> queueMmaASaddr;
+    std::vector<uint64_t> queueMmaATaddr;
+    std::vector<uint64_t> queueMmaAOffset;
+    std::vector<uint64_t> queueMmaBSaddr;
+    std::vector<uint64_t> queueMmaDTaddr;
+    std::vector<uint64_t> queueMmaDOffset;
+    std::vector<uint64_t> queueMmaStrideA;
+    std::vector<uint64_t> queueMmaStrideB;
+    std::vector<uint64_t> queueMmaStrideD;
+    std::vector<uint64_t> queueMmaRowScalePtr;
+    std::vector<uint64_t> queueMmaAScaleDesc;
+    std::vector<uint64_t> queueMmaBScaleDesc;
+    std::vector<uint64_t> queueMmaAcceptedFault;
+    std::vector<uint64_t> queueMmaSourceRanges;
+    std::vector<uint64_t> queueMmaDestRange;
+    std::vector<uint64_t> queueMmaOwnership;
+    LayoutRowCheckpointVectors queueMmaLayoutA;
+    LayoutRowCheckpointVectors queueMmaLayoutB;
+    LayoutRowCheckpointVectors queueMmaLayoutD;
     for (unsigned i = 0; i < numClasses; ++i) {
         for (const auto &record : queues[i]) {
             queueClass.push_back(i);
@@ -1255,6 +1283,46 @@ TensorScheduler::serialize(CheckpointOut &cp) const
                     static_cast<uint64_t>(tcp->ownership));
                 queueTcpSmemLayoutRow.push(tcp->desc.smemLayoutRow);
                 queueTcpTmemLayoutRow.push(tcp->desc.tmemLayoutRow);
+            }
+            const auto *mma = std::get_if<MmaQueueEntry>(
+                &record.uop.payload);
+            queueMmaPayloadPresent.push_back(mma != nullptr);
+            if (mma != nullptr) {
+                queueMmaDescriptorId.push_back(mma->descriptorId);
+                queueMmaDescriptorDigest.push_back(mma->descriptorDigest);
+                for (const auto byte : mma->desc.rawDesc) {
+                    queueMmaRawDesc.push_back(byte);
+                }
+                queueMmaShapeId.push_back(mma->desc.shapeId);
+                queueMmaDotKind.push_back(
+                    static_cast<uint64_t>(mma->desc.dotKind));
+                queueMmaAccMode.push_back(
+                    static_cast<uint64_t>(mma->desc.accMode));
+                queueMmaASource.push_back(
+                    static_cast<uint64_t>(mma->desc.aSource));
+                queueMmaBSource.push_back(
+                    static_cast<uint64_t>(mma->desc.bSource));
+                queueMmaASaddr.push_back(mma->desc.aSaddr);
+                queueMmaATaddr.push_back(mma->desc.aTaddr.bits);
+                queueMmaAOffset.push_back(mma->desc.aOffset);
+                queueMmaBSaddr.push_back(mma->desc.bSaddr);
+                queueMmaDTaddr.push_back(mma->desc.dTaddr.bits);
+                queueMmaDOffset.push_back(mma->desc.dOffset);
+                queueMmaStrideA.push_back(mma->desc.strideA);
+                queueMmaStrideB.push_back(mma->desc.strideB);
+                queueMmaStrideD.push_back(mma->desc.strideD);
+                queueMmaRowScalePtr.push_back(mma->desc.rowScalePtr);
+                queueMmaAScaleDesc.push_back(mma->desc.aScaleDesc);
+                queueMmaBScaleDesc.push_back(mma->desc.bScaleDesc);
+                queueMmaAcceptedFault.push_back(
+                    static_cast<uint64_t>(mma->desc.acceptedFault));
+                queueMmaSourceRanges.push_back(mma->sourceRanges);
+                queueMmaDestRange.push_back(mma->destRange);
+                queueMmaOwnership.push_back(
+                    static_cast<uint64_t>(mma->ownership));
+                queueMmaLayoutA.push(mma->desc.layoutA);
+                queueMmaLayoutB.push(mma->desc.layoutB);
+                queueMmaLayoutD.push(mma->desc.layoutD);
             }
         }
     }
@@ -1336,6 +1404,36 @@ TensorScheduler::serialize(CheckpointOut &cp) const
     arrayParamOut(cp, "schedQueueTcpOwnership", queueTcpOwnership);
     queueTcpSmemLayoutRow.serialize(cp, "schedQueueTcpSmem");
     queueTcpTmemLayoutRow.serialize(cp, "schedQueueTcpTmem");
+    arrayParamOut(cp, "schedQueueMmaPayloadPresent", queueMmaPayloadPresent);
+    arrayParamOut(cp, "schedQueueMmaDescriptorId", queueMmaDescriptorId);
+    arrayParamOut(cp, "schedQueueMmaDescriptorDigest",
+                  queueMmaDescriptorDigest);
+    arrayParamOut(cp, "schedQueueMmaRawDesc", queueMmaRawDesc);
+    arrayParamOut(cp, "schedQueueMmaShapeId", queueMmaShapeId);
+    arrayParamOut(cp, "schedQueueMmaDotKind", queueMmaDotKind);
+    arrayParamOut(cp, "schedQueueMmaAccMode", queueMmaAccMode);
+    arrayParamOut(cp, "schedQueueMmaASource", queueMmaASource);
+    arrayParamOut(cp, "schedQueueMmaBSource", queueMmaBSource);
+    arrayParamOut(cp, "schedQueueMmaASaddr", queueMmaASaddr);
+    arrayParamOut(cp, "schedQueueMmaATaddr", queueMmaATaddr);
+    arrayParamOut(cp, "schedQueueMmaAOffset", queueMmaAOffset);
+    arrayParamOut(cp, "schedQueueMmaBSaddr", queueMmaBSaddr);
+    arrayParamOut(cp, "schedQueueMmaDTaddr", queueMmaDTaddr);
+    arrayParamOut(cp, "schedQueueMmaDOffset", queueMmaDOffset);
+    arrayParamOut(cp, "schedQueueMmaStrideA", queueMmaStrideA);
+    arrayParamOut(cp, "schedQueueMmaStrideB", queueMmaStrideB);
+    arrayParamOut(cp, "schedQueueMmaStrideD", queueMmaStrideD);
+    arrayParamOut(cp, "schedQueueMmaRowScalePtr", queueMmaRowScalePtr);
+    arrayParamOut(cp, "schedQueueMmaAScaleDesc", queueMmaAScaleDesc);
+    arrayParamOut(cp, "schedQueueMmaBScaleDesc", queueMmaBScaleDesc);
+    arrayParamOut(cp, "schedQueueMmaAcceptedFault",
+                  queueMmaAcceptedFault);
+    arrayParamOut(cp, "schedQueueMmaSourceRanges", queueMmaSourceRanges);
+    arrayParamOut(cp, "schedQueueMmaDestRange", queueMmaDestRange);
+    arrayParamOut(cp, "schedQueueMmaOwnership", queueMmaOwnership);
+    queueMmaLayoutA.serialize(cp, "schedQueueMmaLayoutA");
+    queueMmaLayoutB.serialize(cp, "schedQueueMmaLayoutB");
+    queueMmaLayoutD.serialize(cp, "schedQueueMmaLayoutD");
     paramOut(cp, "schedReplayRecordCount", replayRecordCount);
     arrayParamOut(cp, "schedReplayGrantClass", replayGrantClass);
     arrayParamOut(cp, "schedReplayAttempt", replayAttempt);
@@ -1402,6 +1500,34 @@ TensorScheduler::unserialize(CheckpointIn &cp)
     std::vector<uint64_t> queueTcpOwnership;
     LayoutRowCheckpointVectors queueTcpSmemLayoutRow;
     LayoutRowCheckpointVectors queueTcpTmemLayoutRow;
+    std::vector<uint64_t> queueMmaPayloadPresent;
+    std::vector<uint64_t> queueMmaDescriptorId;
+    std::vector<uint64_t> queueMmaDescriptorDigest;
+    std::vector<uint64_t> queueMmaRawDesc;
+    std::vector<uint64_t> queueMmaShapeId;
+    std::vector<uint64_t> queueMmaDotKind;
+    std::vector<uint64_t> queueMmaAccMode;
+    std::vector<uint64_t> queueMmaASource;
+    std::vector<uint64_t> queueMmaBSource;
+    std::vector<uint64_t> queueMmaASaddr;
+    std::vector<uint64_t> queueMmaATaddr;
+    std::vector<uint64_t> queueMmaAOffset;
+    std::vector<uint64_t> queueMmaBSaddr;
+    std::vector<uint64_t> queueMmaDTaddr;
+    std::vector<uint64_t> queueMmaDOffset;
+    std::vector<uint64_t> queueMmaStrideA;
+    std::vector<uint64_t> queueMmaStrideB;
+    std::vector<uint64_t> queueMmaStrideD;
+    std::vector<uint64_t> queueMmaRowScalePtr;
+    std::vector<uint64_t> queueMmaAScaleDesc;
+    std::vector<uint64_t> queueMmaBScaleDesc;
+    std::vector<uint64_t> queueMmaAcceptedFault;
+    std::vector<uint64_t> queueMmaSourceRanges;
+    std::vector<uint64_t> queueMmaDestRange;
+    std::vector<uint64_t> queueMmaOwnership;
+    LayoutRowCheckpointVectors queueMmaLayoutA;
+    LayoutRowCheckpointVectors queueMmaLayoutB;
+    LayoutRowCheckpointVectors queueMmaLayoutD;
     std::vector<uint64_t> replayGrantClass;
     std::vector<uint64_t> replayAttempt;
     std::vector<uint64_t> replayToken;
@@ -1461,6 +1587,36 @@ TensorScheduler::unserialize(CheckpointIn &cp)
     arrayParamIn(cp, "schedQueueTcpOwnership", queueTcpOwnership);
     queueTcpSmemLayoutRow.unserialize(cp, "schedQueueTcpSmem");
     queueTcpTmemLayoutRow.unserialize(cp, "schedQueueTcpTmem");
+    arrayParamIn(cp, "schedQueueMmaPayloadPresent", queueMmaPayloadPresent);
+    arrayParamIn(cp, "schedQueueMmaDescriptorId", queueMmaDescriptorId);
+    arrayParamIn(cp, "schedQueueMmaDescriptorDigest",
+                 queueMmaDescriptorDigest);
+    arrayParamIn(cp, "schedQueueMmaRawDesc", queueMmaRawDesc);
+    arrayParamIn(cp, "schedQueueMmaShapeId", queueMmaShapeId);
+    arrayParamIn(cp, "schedQueueMmaDotKind", queueMmaDotKind);
+    arrayParamIn(cp, "schedQueueMmaAccMode", queueMmaAccMode);
+    arrayParamIn(cp, "schedQueueMmaASource", queueMmaASource);
+    arrayParamIn(cp, "schedQueueMmaBSource", queueMmaBSource);
+    arrayParamIn(cp, "schedQueueMmaASaddr", queueMmaASaddr);
+    arrayParamIn(cp, "schedQueueMmaATaddr", queueMmaATaddr);
+    arrayParamIn(cp, "schedQueueMmaAOffset", queueMmaAOffset);
+    arrayParamIn(cp, "schedQueueMmaBSaddr", queueMmaBSaddr);
+    arrayParamIn(cp, "schedQueueMmaDTaddr", queueMmaDTaddr);
+    arrayParamIn(cp, "schedQueueMmaDOffset", queueMmaDOffset);
+    arrayParamIn(cp, "schedQueueMmaStrideA", queueMmaStrideA);
+    arrayParamIn(cp, "schedQueueMmaStrideB", queueMmaStrideB);
+    arrayParamIn(cp, "schedQueueMmaStrideD", queueMmaStrideD);
+    arrayParamIn(cp, "schedQueueMmaRowScalePtr", queueMmaRowScalePtr);
+    arrayParamIn(cp, "schedQueueMmaAScaleDesc", queueMmaAScaleDesc);
+    arrayParamIn(cp, "schedQueueMmaBScaleDesc", queueMmaBScaleDesc);
+    arrayParamIn(cp, "schedQueueMmaAcceptedFault",
+                 queueMmaAcceptedFault);
+    arrayParamIn(cp, "schedQueueMmaSourceRanges", queueMmaSourceRanges);
+    arrayParamIn(cp, "schedQueueMmaDestRange", queueMmaDestRange);
+    arrayParamIn(cp, "schedQueueMmaOwnership", queueMmaOwnership);
+    queueMmaLayoutA.unserialize(cp, "schedQueueMmaLayoutA");
+    queueMmaLayoutB.unserialize(cp, "schedQueueMmaLayoutB");
+    queueMmaLayoutD.unserialize(cp, "schedQueueMmaLayoutD");
     paramIn(cp, "schedReplayRecordCount", replayRecordCount);
     arrayParamIn(cp, "schedReplayGrantClass", replayGrantClass);
     arrayParamIn(cp, "schedReplayAttempt", replayAttempt);
@@ -1479,6 +1635,7 @@ TensorScheduler::unserialize(CheckpointIn &cp)
              queueToken.size() != queueRecordCount ||
              queueAttempt.size() != queueRecordCount ||
              queueTcpPayloadPresent.size() != queueRecordCount ||
+             queueMmaPayloadPresent.size() != queueRecordCount ||
              replayToken.size() != replayRecordCount ||
              visibilityToken.size() != visibilityRecordCount,
              "%s checkpoint scheduler vector length mismatch\n",
@@ -1514,6 +1671,38 @@ TensorScheduler::unserialize(CheckpointIn &cp)
              !queueTcpTmemLayoutRow.sizeIs(tcpPayloadCount),
              "%s checkpoint scheduler TCP payload arrays mismatch\n",
              schedulerName.c_str());
+    const auto mmaPayloadCount = std::count_if(
+        queueMmaPayloadPresent.begin(), queueMmaPayloadPresent.end(),
+        [](const uint64_t present) { return present != 0; });
+    fatal_if(queueMmaDescriptorId.size() != mmaPayloadCount ||
+             queueMmaDescriptorDigest.size() != mmaPayloadCount ||
+             queueMmaRawDesc.size() != mmaPayloadCount * mmaRawDescBytes ||
+             queueMmaShapeId.size() != mmaPayloadCount ||
+             queueMmaDotKind.size() != mmaPayloadCount ||
+             queueMmaAccMode.size() != mmaPayloadCount ||
+             queueMmaASource.size() != mmaPayloadCount ||
+             queueMmaBSource.size() != mmaPayloadCount ||
+             queueMmaASaddr.size() != mmaPayloadCount ||
+             queueMmaATaddr.size() != mmaPayloadCount ||
+             queueMmaAOffset.size() != mmaPayloadCount ||
+             queueMmaBSaddr.size() != mmaPayloadCount ||
+             queueMmaDTaddr.size() != mmaPayloadCount ||
+             queueMmaDOffset.size() != mmaPayloadCount ||
+             queueMmaStrideA.size() != mmaPayloadCount ||
+             queueMmaStrideB.size() != mmaPayloadCount ||
+             queueMmaStrideD.size() != mmaPayloadCount ||
+             queueMmaRowScalePtr.size() != mmaPayloadCount ||
+             queueMmaAScaleDesc.size() != mmaPayloadCount ||
+             queueMmaBScaleDesc.size() != mmaPayloadCount ||
+             queueMmaAcceptedFault.size() != mmaPayloadCount ||
+             queueMmaSourceRanges.size() != mmaPayloadCount ||
+             queueMmaDestRange.size() != mmaPayloadCount ||
+             queueMmaOwnership.size() != mmaPayloadCount ||
+             !queueMmaLayoutA.sizeIs(mmaPayloadCount) ||
+             !queueMmaLayoutB.sizeIs(mmaPayloadCount) ||
+             !queueMmaLayoutD.sizeIs(mmaPayloadCount),
+             "%s checkpoint scheduler MMA payload arrays mismatch\n",
+             schedulerName.c_str());
 
     for (auto &queue : queues) {
         queue.clear();
@@ -1526,6 +1715,7 @@ TensorScheduler::unserialize(CheckpointIn &cp)
     pendingCommit = CommitBundle{};
 
     std::size_t tcpPayloadIndex = 0;
+    std::size_t mmaPayloadIndex = 0;
     for (std::size_t i = 0; i < queueRecordCount; ++i) {
         QueueRecord record;
         record.reservation.acceptId = queueAcceptId[i];
@@ -1607,6 +1797,64 @@ TensorScheduler::unserialize(CheckpointIn &cp)
                 queueTcpOwnership[tcpPayloadIndex]);
             record.uop.payload = tcp;
             ++tcpPayloadIndex;
+        }
+        if (queueMmaPayloadPresent[i] != 0) {
+            MmaQueueEntry mma;
+            mma.header = record.uop.header;
+            mma.token = record.uop.token;
+            mma.descriptorId = queueMmaDescriptorId[mmaPayloadIndex];
+            mma.descriptorDigest =
+                queueMmaDescriptorDigest[mmaPayloadIndex];
+            const auto raw_offset = mmaPayloadIndex * mmaRawDescBytes;
+            for (std::size_t byte = 0; byte < mmaRawDescBytes; ++byte) {
+                mma.desc.rawDesc[byte] =
+                    static_cast<uint8_t>(queueMmaRawDesc[raw_offset + byte]);
+            }
+            mma.desc.shapeId =
+                static_cast<uint16_t>(queueMmaShapeId[mmaPayloadIndex]);
+            mma.desc.dotKind = static_cast<DotKind>(
+                queueMmaDotKind[mmaPayloadIndex]);
+            mma.desc.accMode = static_cast<MmaAccMode>(
+                queueMmaAccMode[mmaPayloadIndex]);
+            mma.desc.aSource = static_cast<TensorSpace>(
+                queueMmaASource[mmaPayloadIndex]);
+            mma.desc.bSource = static_cast<TensorSpace>(
+                queueMmaBSource[mmaPayloadIndex]);
+            mma.desc.aSaddr =
+                static_cast<uint32_t>(queueMmaASaddr[mmaPayloadIndex]);
+            mma.desc.aTaddr.bits =
+                static_cast<uint32_t>(queueMmaATaddr[mmaPayloadIndex]);
+            mma.desc.aOffset =
+                static_cast<uint32_t>(queueMmaAOffset[mmaPayloadIndex]);
+            mma.desc.bSaddr =
+                static_cast<uint32_t>(queueMmaBSaddr[mmaPayloadIndex]);
+            mma.desc.dTaddr.bits =
+                static_cast<uint32_t>(queueMmaDTaddr[mmaPayloadIndex]);
+            mma.desc.dOffset =
+                static_cast<uint32_t>(queueMmaDOffset[mmaPayloadIndex]);
+            mma.desc.strideA =
+                static_cast<uint32_t>(queueMmaStrideA[mmaPayloadIndex]);
+            mma.desc.strideB =
+                static_cast<uint32_t>(queueMmaStrideB[mmaPayloadIndex]);
+            mma.desc.strideD =
+                static_cast<uint32_t>(queueMmaStrideD[mmaPayloadIndex]);
+            mma.desc.layoutA = queueMmaLayoutA.at(mmaPayloadIndex);
+            mma.desc.layoutB = queueMmaLayoutB.at(mmaPayloadIndex);
+            mma.desc.layoutD = queueMmaLayoutD.at(mmaPayloadIndex);
+            mma.desc.rowScalePtr =
+                static_cast<uint32_t>(queueMmaRowScalePtr[mmaPayloadIndex]);
+            mma.desc.aScaleDesc =
+                static_cast<uint32_t>(queueMmaAScaleDesc[mmaPayloadIndex]);
+            mma.desc.bScaleDesc =
+                static_cast<uint32_t>(queueMmaBScaleDesc[mmaPayloadIndex]);
+            mma.desc.acceptedFault = static_cast<LpuErrorCode>(
+                queueMmaAcceptedFault[mmaPayloadIndex]);
+            mma.sourceRanges = queueMmaSourceRanges[mmaPayloadIndex];
+            mma.destRange = queueMmaDestRange[mmaPayloadIndex];
+            mma.ownership = static_cast<PayloadOwnership>(
+                queueMmaOwnership[mmaPayloadIndex]);
+            record.uop.payload = mma;
+            ++mmaPayloadIndex;
         }
         record.visible = queueVisible[i] != 0;
         record.attemptId = queueAttempt[i];

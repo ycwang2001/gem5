@@ -41,7 +41,14 @@ static volatile uint64_t youngerSquashGateDenominator = 97;
 #define LPU_SMEM_BASE 0x40000000ULL
 #define LPU_TCP_DESC_ADDR LPU_SMEM_BASE
 #define LPU_TCP_DATA_ADDR (LPU_SMEM_BASE + 0x1000ULL)
+#define LPU_MMA_DESC_ADDR (LPU_SMEM_BASE + 0x2000ULL)
+#define LPU_MMA_A_ADDR (LPU_SMEM_BASE + 0x3000ULL)
+#define LPU_MMA_B_ADDR (LPU_SMEM_BASE + 0x3200ULL)
+#define LPU_MMA_RESULT_ADDR (LPU_SMEM_BASE + 0x4000ULL)
 #define TCP_DESC_HEADER ((32ULL << 16) | (1ULL << 8) | 0x02ULL)
+#define TCP_DESC_HEADER_TMEM_TO_SMEM \
+    (TCP_DESC_HEADER | (1ULL << 24))
+#define MMA_DESC_HEADER ((64ULL << 16) | (1ULL << 8) | 0x10ULL)
 
 #define XTM_TQUERY_STATE_MASK 0x3ULL
 #define XTM_TQUERY_ERRCODE_SHIFT 8
@@ -54,6 +61,10 @@ static volatile uint64_t youngerSquashGateDenominator = 97;
 #define TADDR_EPOCH_MASK 0x00fff000ULL
 #define TADDR_DATA_REQUEST_LOG2_32B 0ULL
 #define TADDR_ACC_REQUEST_LOG2_64B ((1ULL << 4) | 1ULL)
+#define TADDR_ACC_REQUEST_LOG2_16KB ((1ULL << 4) | 9ULL)
+#define BF16_ONE 0x3f80U
+#define BF16_TWO 0x4000U
+#define FP32_128_BITS 0x43000000U
 
 static uint64_t
 tqueryState(uint64_t status)
@@ -106,6 +117,53 @@ writeTcpDesc(uint32_t elem_count, uint32_t marker)
     data[0] = marker;
 }
 
+static void
+writeTcpTmemToSmemDesc(uint32_t smem_offset, uint32_t taddr,
+                       uint32_t tmem_offset, uint32_t elem_count)
+{
+    volatile uint32_t *desc = (volatile uint32_t *)LPU_TCP_DESC_ADDR;
+
+    desc[0] = (uint32_t)TCP_DESC_HEADER_TMEM_TO_SMEM;
+    desc[1] = 0;
+    desc[2] = smem_offset;
+    desc[3] = taddr;
+    desc[4] = tmem_offset;
+    desc[5] = elem_count | (2U << 16);
+    desc[6] = 0;
+    desc[7] = 1;
+}
+
+static void
+writeMmaDesc(uint32_t a_saddr, uint32_t b_saddr, uint32_t d_taddr)
+{
+    volatile uint32_t *desc = (volatile uint32_t *)LPU_MMA_DESC_ADDR;
+
+    for (uint32_t i = 0; i < 16; ++i) {
+        desc[i] = 0;
+    }
+
+    desc[0] = (uint32_t)MMA_DESC_HEADER;
+    desc[1] = 0x0100U;
+    desc[3] = a_saddr;
+    desc[5] = b_saddr;
+    desc[6] = d_taddr;
+    desc[8] = 256;
+    desc[9] = 256;
+    desc[10] = 256;
+}
+
+static void
+fillMmaInputs(void)
+{
+    volatile uint16_t *a = (volatile uint16_t *)LPU_MMA_A_ADDR;
+    volatile uint16_t *b = (volatile uint16_t *)LPU_MMA_B_ADDR;
+
+    for (uint32_t i = 0; i < 256; ++i) {
+        a[i] = BF16_ONE;
+        b[i] = BF16_TWO;
+    }
+}
+
 static uint64_t
 validTcpDesc(void)
 {
@@ -155,7 +213,7 @@ xtmTdma(uint64_t descriptor)
         : "memory");
 }
 
-static inline void
+static inline uint64_t
 xtmTmmaLaunch(uint64_t descriptor)
 {
     uint64_t rd = 0;
@@ -164,6 +222,7 @@ xtmTmmaLaunch(uint64_t descriptor)
         : "=r"(rd)
         : "r"(descriptor)
         : "memory");
+    return rd;
 }
 
 static inline uint64_t
@@ -814,6 +873,58 @@ runPr4TallocClassPlacement(void)
 }
 
 static int
+runPr17M64Gemm(void)
+{
+    uint64_t d_taddr = xtmTalloc(TADDR_ACC_REQUEST_LOG2_16KB);
+    if (d_taddr == 0 ||
+        (d_taddr & TADDR_KIND_MASK) != TADDR_KIND_V12 ||
+        ((d_taddr >> 24) & 0x3ULL) != 1) {
+        return 52;
+    }
+
+    fillMmaInputs();
+    writeMmaDesc(
+        (uint32_t)(LPU_MMA_A_ADDR - LPU_SMEM_BASE),
+        (uint32_t)(LPU_MMA_B_ADDR - LPU_SMEM_BASE),
+        (uint32_t)d_taddr);
+    xtmTfenceDesc();
+
+    uint64_t mma_token = xtmTmmaLaunch(LPU_MMA_DESC_ADDR);
+    if (mma_token == 0) {
+        return 53;
+    }
+    uint64_t mma_state = xtmTquery(mma_token);
+    if (tqueryState(mma_state) != 0) {
+        return 53;
+    }
+    xtmTwait(mma_token);
+
+    for (uint32_t row = 0; row < 64; ++row) {
+        uint32_t byte_offset = row * 256U;
+        writeTcpTmemToSmemDesc(
+            (uint32_t)(LPU_MMA_RESULT_ADDR - LPU_SMEM_BASE + byte_offset),
+            (uint32_t)d_taddr, byte_offset, 64);
+        xtmTfenceDesc();
+        uint64_t copy_token = xtmTcp(LPU_TCP_DESC_ADDR);
+        if (copy_token == 0) {
+            return 54;
+        }
+        xtmTwait(copy_token);
+    }
+
+    volatile uint32_t *out = (volatile uint32_t *)LPU_MMA_RESULT_ADDR;
+    for (uint32_t i = 0; i < 4096; ++i) {
+        if (out[i] != FP32_128_BITS) {
+            return 55;
+        }
+    }
+
+    xtmTfree(d_taddr);
+    emitMsg("pr17-m64-gemm-ok\n");
+    return 0;
+}
+
+static int
 runPr4StaleTfreeFault(void)
 {
     uint64_t taddr = xtmTalloc(TADDR_DATA_REQUEST_LOG2_32B);
@@ -1015,6 +1126,9 @@ main(int argc, char **argv)
     }
     if (strcmp(mode, "pr4-taddr-class-placement") == 0) {
         return runPr4TallocClassPlacement();
+    }
+    if (strcmp(mode, "pr17-m64-gemm") == 0) {
+        return runPr17M64Gemm();
     }
     if (strcmp(mode, "pr4-stale-tfree") == 0) {
         return runPr4StaleTfreeFault();

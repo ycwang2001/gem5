@@ -9,6 +9,7 @@
 #include "base/statistics.hh"
 #include "lpu/common/lpu_stats.hh"
 #include "lpu/mem/TmemSubsystem.hh"
+#include "lpu/state/taddr_table.hh"
 #include "sim/root.hh"
 #include "sim/serialize.hh"
 
@@ -72,6 +73,46 @@ makeResolvedReq(
     req.layoutRow = layout;
     req.clientId = TmemClientId::BackendUnitTest;
     return req;
+}
+
+LpuReqHeader
+testHeader(uint64_t seq)
+{
+    LpuReqHeader hdr;
+    hdr.sourceModule = "TmemSubsystemTest";
+    hdr.destModule = "TmemSubsystem";
+    hdr.contextId = 1;
+    hdr.tid = 0;
+    hdr.seqNum = seq;
+    hdr.debugId.tid = 0;
+    hdr.debugId.seqNum = seq;
+    return hdr;
+}
+
+void
+commitTaddrControl(TAddrTable &taddr)
+{
+    taddr.evaluate();
+    taddr.commitTick();
+}
+
+TAddr
+allocTmemTaddr(TAddrTable &taddr, TAddrClass alloc_class, uint32_t bytes)
+{
+    TAddrAllocReq req;
+    req.header = testHeader(1);
+    req.header.destModule = "TAddrTable";
+    req.requestWord = static_cast<uint64_t>(alloc_class) << 4;
+    while ((32U << (req.requestWord & 0xf)) < bytes) {
+        ++req.requestWord;
+    }
+    req.allocClass = alloc_class;
+
+    auto resp = taddr.tryAllocAtRobHead(req);
+    EXPECT_EQ(resp.status, LpuStatus::Accept);
+    EXPECT_TRUE(resp.taddr.validBits());
+    commitTaddrControl(taddr);
+    return resp.taddr;
 }
 
 class TmemSubsystemTest : public testing::Test
@@ -372,6 +413,70 @@ TEST_F(TmemSubsystemTest, LocalBankOverlapReplay)
     EXPECT_EQ(second.replayReason, TmemReplayReason::LocalBankOverlap);
     tmem.takeResp(TmemClientId::BackendUnitTest);
     tmem.commitTick();
+}
+
+TEST_F(TmemSubsystemTest, TcpReadCanCopyAccResultBytes)
+{
+    statistics::Group stats_root{nullptr};
+    TAddrTable taddr{"tmem_tcp_read_acc.taddr", TmemSize, &stats_root};
+    TmemSubsystem local_tmem{
+        "tmem_tcp_read_acc.tmem", TmemSize, &taddr, &stats_root};
+    const TAddr acc = allocTmemTaddr(taddr, TAddrClass::Acc, 256);
+
+    TmemAccessReq drain;
+    drain.header = testHeader(2);
+    drain.op = TmemOp::Write;
+    drain.accessKind = TmemAccessKind::MmaDWrite;
+    drain.taddr = acc;
+    drain.bytes = 4;
+    drain.layoutRow = tmemResultCDLinearLayoutRow();
+    drain.clientId = TmemClientId::MmaDDrain;
+    drain.writeData.data[0] = 0x00;
+    drain.writeData.data[1] = 0x00;
+    drain.writeData.data[2] = 0x00;
+    drain.writeData.data[3] = 0x43;
+    EXPECT_EQ(local_tmem.tryAccept(drain).status, LpuStatus::Accept);
+    local_tmem.commitTick();
+
+    TmemAccessReq copy;
+    copy.header = testHeader(3);
+    copy.op = TmemOp::Read;
+    copy.accessKind = TmemAccessKind::TcpRead;
+    copy.taddr = acc;
+    copy.bytes = 4;
+    copy.layoutRow = tmemLinearLayoutRow();
+    copy.clientId = TmemClientId::TcpEngine;
+    EXPECT_EQ(local_tmem.tryAccept(copy).status, LpuStatus::Accept);
+
+    auto resp = local_tmem.takeResp(TmemClientId::TcpEngine);
+    ASSERT_TRUE(resp.has_value());
+    EXPECT_EQ(resp->status, LpuStatus::DoneOk);
+    EXPECT_EQ(resp->readData.data[0], 0x00);
+    EXPECT_EQ(resp->readData.data[1], 0x00);
+    EXPECT_EQ(resp->readData.data[2], 0x00);
+    EXPECT_EQ(resp->readData.data[3], 0x43);
+}
+
+TEST_F(TmemSubsystemTest, TcpWriteStillRejectsAccClass)
+{
+    statistics::Group stats_root{nullptr};
+    TAddrTable taddr{"tmem_tcp_write_acc.taddr", TmemSize, &stats_root};
+    TmemSubsystem local_tmem{
+        "tmem_tcp_write_acc.tmem", TmemSize, &taddr, &stats_root};
+    const TAddr acc = allocTmemTaddr(taddr, TAddrClass::Acc, 256);
+
+    TmemAccessReq copy;
+    copy.header = testHeader(4);
+    copy.op = TmemOp::Write;
+    copy.accessKind = TmemAccessKind::TcpWrite;
+    copy.taddr = acc;
+    copy.bytes = 4;
+    copy.layoutRow = tmemLinearLayoutRow();
+    copy.clientId = TmemClientId::TcpEngine;
+    auto admission = local_tmem.tryAccept(copy);
+    EXPECT_EQ(admission.status, LpuStatus::Reject);
+    EXPECT_EQ(admission.rejectReason, TmemRejectReason::ProtectionFault);
+    EXPECT_EQ(admission.error, LpuErrorCode::ProtectionFault);
 }
 
 TEST_F(TmemSubsystemTest, BoundsFaultNoMutation)

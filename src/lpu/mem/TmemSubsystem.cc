@@ -292,6 +292,9 @@ TmemSubsystem::clientIndex(TmemClientId client) const
 TAddrClass
 TmemSubsystem::requiredClass(TmemAccessKind access_kind) const
 {
+    if (access_kind == TmemAccessKind::TcpRead) {
+        return TAddrClass::Data;
+    }
     if (access_kind == TmemAccessKind::MmaCRead ||
         access_kind == TmemAccessKind::MmaDWrite) {
         return TAddrClass::Acc;
@@ -305,6 +308,8 @@ TmemSubsystem::accessKindAllowed(
 {
     switch (access_kind) {
       case TmemAccessKind::TcpRead:
+        return op == TmemOp::Read &&
+            (alloc_class == TAddrClass::Data || alloc_class == TAddrClass::Acc);
       case TmemAccessKind::TldRead:
       case TmemAccessKind::MmaARead:
         return op == TmemOp::Read && alloc_class == TAddrClass::Data;
@@ -517,7 +522,9 @@ TmemSubsystem::tryAccept(const TmemAccessReq &req)
     lookup.access.taddr = req.taddr;
     lookup.access.offset = req.tOffset;
     lookup.access.sizeBytes = req.bytes;
-    lookup.access.requiredClass = requiredClass(req.accessKind);
+    lookup.access.requiredClass =
+        req.accessKind == TmemAccessKind::TcpRead ?
+        decodeTAddr(req.taddr).classTag : requiredClass(req.accessKind);
     lookup.access.accessKind = req.op == TmemOp::Read ?
         TAddrAccessKind::Read : TAddrAccessKind::Write;
 

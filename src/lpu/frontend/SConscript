@@ -7,6 +7,7 @@ Source('DescriptorBuffer.cc')
 
 GTest('tensor_frontend.test', 'TensorFrontEnd.test.cc',
       'TensorFrontEnd.cc', 'DescriptorBuffer.cc',
+      '../mma/shape_template.cc',
       '../mem/SmemSubsystem.cc', '../mem/TmemSubsystem.cc',
       '../sched/TensorScheduler.cc',
       '../state/completion_table.cc',

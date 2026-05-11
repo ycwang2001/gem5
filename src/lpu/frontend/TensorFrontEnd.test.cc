@@ -93,6 +93,21 @@ tcpDescriptor(uint32_t saddr, TAddr taddr, uint16_t elems)
     return bytes;
 }
 
+std::vector<uint8_t>
+mmaDescriptor(uint32_t a_saddr, uint32_t b_saddr, TAddr d_taddr)
+{
+    std::vector<uint8_t> bytes(64, 0);
+    storeLe32(bytes, 0x00, 0x10 | (0x01 << 8) | (0x40 << 16));
+    storeLe32(bytes, 0x04, 0x0100);
+    storeLe32(bytes, 0x0c, a_saddr);
+    storeLe32(bytes, 0x14, b_saddr);
+    storeLe32(bytes, 0x18, d_taddr.bits);
+    storeLe32(bytes, 0x20, 256);
+    storeLe32(bytes, 0x24, 256);
+    storeLe32(bytes, 0x28, 256);
+    return bytes;
+}
+
 Token
 publishedToken(const TensorFrontEndAcceptResp &resp)
 {
@@ -148,6 +163,66 @@ TEST(TensorFrontEndTest, TcpAcceptPublishesSchedulerGrant)
     EXPECT_EQ(entry.desc.taddr.bits, taddr.bits);
     EXPECT_EQ(entry.desc.elemCount, 8);
     EXPECT_EQ(entry.desc.dtype, TcpDType::U8);
+}
+
+TEST(TensorFrontEndTest, MmaAcceptPublishesSchedulerGrant)
+{
+    statistics::Group statsRoot{nullptr};
+    CompletionTable completion{"tfe_mma_test.completion", 64, &statsRoot};
+    TensorScheduler scheduler{"tfe_mma_test.sched", 4, 4, 4, 4, &statsRoot};
+    SmemSubsystem smem{"tfe_mma_test.smem", SmemBase, 256 * 1024,
+                       &statsRoot};
+    TensorFrontEnd tfe{"tfe_mma_test.tfe", completion, scheduler, smem, 4};
+
+    TAddrBits taddr_bits;
+    taddr_bits.slot = 1;
+    taddr_bits.epoch = 1;
+    taddr_bits.classTag = TAddrClass::Acc;
+    taddr_bits.kind = 1;
+    const TAddr d_taddr = encodeTAddr(taddr_bits);
+    writeSmem(smem, 0x1000, std::vector<uint8_t>(256, 0));
+    writeSmem(smem, 0x1100, std::vector<uint8_t>(256, 0));
+    writeSmem(smem, 0x2000, std::vector<uint8_t>(256, 0));
+    writeSmem(smem, 0x2100, std::vector<uint8_t>(256, 0));
+    writeSmem(smem, DescriptorAddr - SmemBase,
+              mmaDescriptor(0x1000, 0x2000, d_taddr));
+
+    TensorFrontEndMmaReq req;
+    req.header = header();
+    req.robKey = RobKey{0, 0x88};
+    req.engine = CompletionEngine::Mma;
+    req.o3.descriptorWord = DescriptorAddr;
+    req.o3.contextId = 1;
+
+    auto accept = tfe.acceptMma(req);
+    ASSERT_EQ(accept.status, LpuStatus::Accept);
+    completion.evaluate();
+    completion.commitTick();
+    scheduler.commitTick();
+    smem.commitTick();
+
+    auto publish = tfe.finalizePublishedMma(req, publishedToken(accept));
+    ASSERT_EQ(publish.status, LpuStatus::Accept);
+    scheduler.commitTick();
+
+    auto grant = scheduler.grantsForThisCycle();
+    ASSERT_TRUE(grant.valid);
+    EXPECT_EQ(grant.grantClass, GrantClass::MmaArray);
+    ASSERT_TRUE(std::holds_alternative<MmaArrayReq>(grant.payload));
+    const auto array_req = std::get<MmaArrayReq>(grant.payload);
+    const auto entry = array_req.entry;
+    EXPECT_EQ(entry.token.bits, publish.publishedToken.bits);
+    EXPECT_EQ(entry.descriptorId, DescriptorAddr);
+    EXPECT_EQ(entry.desc.shapeId, 0x0100);
+    EXPECT_EQ(entry.desc.dotKind, DotKind::BF16);
+    EXPECT_EQ(entry.desc.accMode, MmaAccMode::Overwrite);
+    EXPECT_EQ(entry.desc.aSource, TensorSpace::Smem);
+    EXPECT_EQ(entry.desc.bSource, TensorSpace::Smem);
+    EXPECT_EQ(entry.desc.aSaddr, 0x1000);
+    EXPECT_EQ(entry.desc.bSaddr, 0x2000);
+    EXPECT_EQ(entry.desc.dTaddr.bits, d_taddr.bits);
+    EXPECT_EQ(entry.desc.layoutA.layoutRowId, LayoutRowId::TdmaG2SLinear);
+    EXPECT_EQ(entry.desc.layoutD.layoutRowId, LayoutRowId::TmemResultCDLinear);
 }
 
 TEST(TensorFrontEndTest, TcpAcceptEmitsDescriptorAndUopTrace)

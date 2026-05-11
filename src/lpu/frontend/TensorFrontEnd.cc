@@ -10,6 +10,7 @@
 #include "debug/LpuTFE.hh"
 #include "lpu/mem/SmemSubsystem.hh"
 #include "lpu/mem/TmemSubsystem.hh"
+#include "lpu/mma/shape_template.hh"
 #include "lpu/sched/TensorScheduler.hh"
 #include "sim/core.hh"
 
@@ -20,10 +21,15 @@ namespace
 {
 
 constexpr uint64_t tcpDescriptorSize = 32;
+constexpr uint64_t mmaBaseDescriptorSize = 64;
+constexpr uint64_t mmaExtendedDescriptorSize = 96;
 constexpr uint64_t descriptorAlignment = 32;
 constexpr uint8_t tcpDescriptorType = 0x02;
 constexpr uint8_t tcpDescriptorVersion = 0x01;
 constexpr uint32_t tcpFlagsReservedMask = 0xffffff00U;
+constexpr uint8_t mmaDescriptorType = 0x10;
+constexpr uint8_t mmaDescriptorVersion = 0x01;
+constexpr uint32_t mmaOperandBytes = 512;
 
 uint32_t
 loadLe32(const std::vector<uint8_t> &bytes, std::size_t offset)
@@ -140,6 +146,37 @@ TensorFrontEnd::makeTcpQueueEntry(
     return entry;
 }
 
+MmaQueueEntry
+TensorFrontEnd::makeMmaQueueEntry(
+    const TensorFrontEndMmaReq &req,
+    const TfeAcceptBundle &bundle) const
+{
+    MmaDescriptorSnapshot parsed;
+    LpuErrorCode error = LpuErrorCode::None;
+    fatal_if(!parseMmaDescriptor(bundle.descriptorSnapshot.bytes, parsed,
+                                 error),
+             "%s accepted invalid MMA descriptor snapshot %#llx error=%u\n",
+             frontendName.c_str(),
+             static_cast<unsigned long long>(
+                 bundle.descriptorSnapshot.descPtr),
+             static_cast<unsigned>(error));
+
+    MmaQueueEntry entry;
+    entry.header = req.header;
+    entry.header.sourceModule = "TensorFrontEnd";
+    entry.header.destModule = "TensorScheduler";
+    entry.header.lifetime = PayloadLifetime::UntilTerminal;
+    entry.header.ownership = PayloadOwnership::CopiedBytes;
+    entry.header.copyMovePolicy = "copy-mma-descriptor-snapshot";
+    entry.header.debugId = bundle.completion.debugId;
+    entry.token = bundle.completion.provisionalToken;
+    entry.descriptorId = bundle.descriptorSnapshot.descPtr;
+    entry.descriptorDigest = bundle.descriptorSnapshot.digest;
+    entry.ownership = PayloadOwnership::CopiedBytes;
+    entry.desc = parsed;
+    return entry;
+}
+
 NormalizedTensorUop
 TensorFrontEnd::makeTcpUop(
     const TensorFrontEndTcpReq &req,
@@ -157,6 +194,30 @@ TensorFrontEnd::makeTcpUop(
     uop.uopClass = TensorUopClass::Tcp;
     uop.preferredGrant = GrantClass::TcpIssue;
     uop.payload = makeTcpQueueEntry(req, bundle);
+    uop.sourceRanges = bundle.completion.rangeDigest;
+    uop.destRanges = bundle.completion.rangeDigest;
+    uop.ready = true;
+    uop.debugId = bundle.completion.debugId;
+    return uop;
+}
+
+NormalizedTensorUop
+TensorFrontEnd::makeMmaUop(
+    const TensorFrontEndMmaReq &req,
+    const TfeAcceptBundle &bundle) const
+{
+    NormalizedTensorUop uop;
+    uop.header = req.header;
+    uop.header.sourceModule = "TensorFrontEnd";
+    uop.header.destModule = "TensorScheduler";
+    uop.header.ownership = PayloadOwnership::CopiedBytes;
+    uop.header.copyMovePolicy = "copy-mma-uop";
+    uop.header.debugId = bundle.completion.debugId;
+    uop.token = bundle.completion.provisionalToken;
+    uop.descriptorId = bundle.descriptorSnapshot.descPtr;
+    uop.uopClass = TensorUopClass::Mma;
+    uop.preferredGrant = GrantClass::MmaArray;
+    uop.payload = makeMmaQueueEntry(req, bundle);
     uop.sourceRanges = bundle.completion.rangeDigest;
     uop.destRanges = bundle.completion.rangeDigest;
     uop.ready = true;
@@ -194,6 +255,35 @@ TensorFrontEnd::enqueueTcpSchedulerReservation(
 }
 
 bool
+TensorFrontEnd::enqueueMmaSchedulerReservation(
+    const TensorFrontEndMmaReq &req, TfeAcceptBundle &bundle)
+{
+    SchedulerCommitAcceptReq commit_req;
+    commit_req.header = req.header;
+    commit_req.header.sourceModule = "TensorFrontEnd";
+    commit_req.header.destModule = "TensorScheduler";
+    commit_req.reservation.acceptId = bundle.tcpQueue.acceptId;
+    commit_req.reservation.provisionalToken =
+        bundle.tcpQueue.provisionalToken;
+    commit_req.reservation.queueClass = TensorUopClass::Mma;
+    commit_req.reservation.queueSlot = bundle.tcpQueue.queueSlot;
+    commit_req.reservation.creditHeld = bundle.tcpQueue.creditHeld;
+    commit_req.reservation.state = bundle.tcpQueue.state;
+    commit_req.reservation.debugId = bundle.tcpQueue.debugId;
+    commit_req.uop = makeMmaUop(req, bundle);
+    commit_req.debugId = bundle.tcpQueue.debugId;
+    const auto commit_resp = scheduler.commitAccept(commit_req);
+    if (commit_resp.status != LpuStatus::Accept) {
+        return false;
+    }
+    if (sharedStats != nullptr) {
+        sharedStats->recordUopAccept(
+            commit_req.uop, static_cast<uint32_t>(pendingTcpPublishes.size()));
+    }
+    return true;
+}
+
+bool
 TensorFrontEnd::publishTcpSchedulerReservation(
     const TensorFrontEndTcpReq &req, const TfeAcceptBundle &bundle,
     Token published_token)
@@ -206,6 +296,29 @@ TensorFrontEnd::publishTcpSchedulerReservation(
     publish_req.reservation.provisionalToken =
         bundle.tcpQueue.provisionalToken;
     publish_req.reservation.queueClass = TensorUopClass::Tcp;
+    publish_req.reservation.queueSlot = bundle.tcpQueue.queueSlot;
+    publish_req.reservation.creditHeld = bundle.tcpQueue.creditHeld;
+    publish_req.reservation.state = bundle.tcpQueue.state;
+    publish_req.reservation.debugId = bundle.tcpQueue.debugId;
+    publish_req.publishedToken = published_token;
+    publish_req.debugId = bundle.tcpQueue.debugId;
+    return scheduler.releaseAfterTokenPublish(publish_req).status ==
+        LpuStatus::Accept;
+}
+
+bool
+TensorFrontEnd::publishMmaSchedulerReservation(
+    const TensorFrontEndMmaReq &req, const TfeAcceptBundle &bundle,
+    Token published_token)
+{
+    SchedulerReleaseAfterPublishReq publish_req;
+    publish_req.header = req.header;
+    publish_req.header.sourceModule = "TensorFrontEnd";
+    publish_req.header.destModule = "TensorScheduler";
+    publish_req.reservation.acceptId = bundle.tcpQueue.acceptId;
+    publish_req.reservation.provisionalToken =
+        bundle.tcpQueue.provisionalToken;
+    publish_req.reservation.queueClass = TensorUopClass::Mma;
     publish_req.reservation.queueSlot = bundle.tcpQueue.queueSlot;
     publish_req.reservation.creditHeld = bundle.tcpQueue.creditHeld;
     publish_req.reservation.state = bundle.tcpQueue.state;
@@ -249,9 +362,52 @@ TensorFrontEnd::makeReserveReq(
     return reserve_req;
 }
 
+CompletionReserveReq
+TensorFrontEnd::makeReserveReq(
+    const TensorFrontEndMmaReq &req, TfeAcceptId accept_id,
+    const DescriptorSnapshot &snapshot) const
+{
+    CompletionReserveReq reserve_req;
+    reserve_req.header = req.header;
+    reserve_req.header.sourceModule = "TensorFrontEnd";
+    reserve_req.header.destModule = "CompletionTable";
+    reserve_req.header.debugId.descriptorId = req.o3.descriptorWord;
+    reserve_req.acceptId = accept_id;
+    reserve_req.robKey = req.robKey;
+    reserve_req.engine = req.engine;
+    reserve_req.resourceMask = req.resourceMask;
+    reserve_req.visibilityReleaseMask = req.visibilityReleaseMask;
+    reserve_req.reuseReleaseMask = req.reuseReleaseMask;
+    reserve_req.descriptorSnapshotRef = req.descriptorSnapshotRef;
+    reserve_req.descriptorSnapshotRef.typedHandle = snapshot.descPtr;
+    reserve_req.descriptorSnapshotRef.ownedBytes = snapshot.bytes;
+    reserve_req.descriptorSnapshotRef.typedPayloadKind =
+        static_cast<uint32_t>(snapshot.parsed.type);
+    return reserve_req;
+}
+
 CompletionCommitAcceptReq
 TensorFrontEnd::makeCommitReq(
     const TensorFrontEndTcpReq &req,
+    const TfeAcceptBundle &bundle) const
+{
+    CompletionCommitAcceptReq commit_req;
+    commit_req.header = req.header;
+    commit_req.header.sourceModule = "TensorFrontEnd";
+    commit_req.header.destModule = "CompletionTable";
+    commit_req.acceptId = bundle.acceptId;
+    commit_req.robKey = bundle.robKey;
+    commit_req.provisionalToken = bundle.completion.provisionalToken;
+    commit_req.reservation = bundle.completion;
+    commit_req.downstreamReservationsCommitted =
+        bundle.downstreamReservationsCommitted();
+    commit_req.debugId = bundle.completion.debugId;
+    return commit_req;
+}
+
+CompletionCommitAcceptReq
+TensorFrontEnd::makeCommitReq(
+    const TensorFrontEndMmaReq &req,
     const TfeAcceptBundle &bundle) const
 {
     CompletionCommitAcceptReq commit_req;
@@ -287,6 +443,25 @@ TensorFrontEnd::makeAbortReq(
     return abort_req;
 }
 
+CompletionAbortAcceptReq
+TensorFrontEnd::makeAbortReq(
+    const TensorFrontEndMmaReq &req,
+    const TfeAcceptBundle &bundle,
+    TfeReservationAbortReason reason) const
+{
+    CompletionAbortAcceptReq abort_req;
+    abort_req.header = req.header;
+    abort_req.header.sourceModule = "TensorFrontEnd";
+    abort_req.header.destModule = "CompletionTable";
+    abort_req.acceptId = bundle.acceptId;
+    abort_req.robKey = bundle.robKey;
+    abort_req.provisionalToken = bundle.completion.provisionalToken;
+    abort_req.reservation = bundle.completion;
+    abort_req.reason = reason;
+    abort_req.debugId = bundle.completion.debugId;
+    return abort_req;
+}
+
 TensorFrontEnd::TcpQueueReservation
 TensorFrontEnd::reserveTcpQueue(
     const TensorFrontEndTcpReq &req,
@@ -300,6 +475,37 @@ TensorFrontEnd::reserveTcpQueue(
     reserve_req.acceptId = reservation.acceptId;
     reserve_req.provisionalToken = reservation.provisionalToken;
     reserve_req.queueClass = TensorUopClass::Tcp;
+    reserve_req.debugId = reservation.debugId;
+    const auto reserve_resp = scheduler.reserveQueue(reserve_req);
+    if (reserve_resp.status != LpuStatus::Accept) {
+        return queue_reservation;
+    }
+
+    queue_reservation.acceptId = reserve_resp.reservation.acceptId;
+    queue_reservation.robKey = req.robKey;
+    queue_reservation.provisionalToken =
+        reserve_resp.reservation.provisionalToken;
+    queue_reservation.queueSlot = reserve_resp.reservation.queueSlot;
+    queue_reservation.creditHeld = reserve_resp.reservation.creditHeld;
+    queue_reservation.state = reserve_resp.reservation.state;
+    queue_reservation.debugId = reserve_resp.reservation.debugId;
+    return queue_reservation;
+}
+
+TensorFrontEnd::TcpQueueReservation
+TensorFrontEnd::reserveMmaQueue(
+    const TensorFrontEndMmaReq &req,
+    const CompletionReservation &reservation)
+{
+    TcpQueueReservation queue_reservation;
+    queue_reservation.kind = DownstreamReservationKind::MmaQueue;
+    SchedulerQueueReserveReq reserve_req;
+    reserve_req.header = req.header;
+    reserve_req.header.sourceModule = "TensorFrontEnd";
+    reserve_req.header.destModule = "TensorScheduler";
+    reserve_req.acceptId = reservation.acceptId;
+    reserve_req.provisionalToken = reservation.provisionalToken;
+    reserve_req.queueClass = TensorUopClass::Mma;
     reserve_req.debugId = reservation.debugId;
     const auto reserve_resp = scheduler.reserveQueue(reserve_req);
     if (reserve_resp.status != LpuStatus::Accept) {
@@ -364,7 +570,9 @@ TensorFrontEnd::abortTcpQueueReservation(
     abort_req.header.destModule = "TensorScheduler";
     abort_req.reservation.acceptId = reservation.acceptId;
     abort_req.reservation.provisionalToken = reservation.provisionalToken;
-    abort_req.reservation.queueClass = TensorUopClass::Tcp;
+    abort_req.reservation.queueClass =
+        reservation.kind == DownstreamReservationKind::MmaQueue ?
+        TensorUopClass::Mma : TensorUopClass::Tcp;
     abort_req.reservation.queueSlot = reservation.queueSlot;
     abort_req.reservation.creditHeld = reservation.creditHeld;
     abort_req.reservation.state = reservation.state;
@@ -491,6 +699,147 @@ TensorFrontEnd::parseTcpDescriptor(
     return true;
 }
 
+bool
+TensorFrontEnd::parseMmaDescriptor(
+    const std::vector<uint8_t> &bytes, MmaDescriptorSnapshot &parsed,
+    LpuErrorCode &error) const
+{
+    if (bytes.size() != mmaBaseDescriptorSize &&
+        bytes.size() != mmaExtendedDescriptorSize) {
+        error = LpuErrorCode::InvalidDescriptor;
+        return false;
+    }
+
+    const uint32_t header = loadLe32(bytes, 0x00);
+    const uint8_t type = byteAt(header, 0);
+    const uint8_t version = byteAt(header, 8);
+    const uint8_t length = byteAt(header, 16);
+    const uint8_t reserved0 = byteAt(header, 24);
+    if (type != mmaDescriptorType ||
+        version != mmaDescriptorVersion ||
+        (length != mmaBaseDescriptorSize &&
+         length != mmaExtendedDescriptorSize) ||
+        length != bytes.size() ||
+        reserved0 != 0) {
+        error = LpuErrorCode::InvalidDescriptor;
+        return false;
+    }
+
+    const uint32_t shape_word = loadLe32(bytes, 0x04);
+    const uint16_t shape_id = low16(shape_word);
+    const uint8_t dot_kind = byteAt(shape_word, 16);
+    const uint8_t acc_mode = (shape_word >> 24) & 0x3;
+    const uint8_t a_source = (shape_word >> 26) & 0x3;
+    const uint8_t b_source = (shape_word >> 28) & 0x3;
+    const uint8_t reserved1 = (shape_word >> 30) & 0x3;
+    if (!findShapeTemplate(shape_id)) {
+        error = LpuErrorCode::UnsupportedShape;
+        return false;
+    }
+    if (dot_kind > static_cast<uint8_t>(DotKind::FP16) ||
+        acc_mode > static_cast<uint8_t>(MmaAccMode::RowScaleAccumulate) ||
+        a_source > static_cast<uint8_t>(TensorSpace::Tmem) ||
+        b_source != static_cast<uint8_t>(TensorSpace::Smem) ||
+        reserved1 != 0) {
+        error = LpuErrorCode::UnsupportedShape;
+        return false;
+    }
+
+    const uint32_t flags = loadLe32(bytes, 0x08);
+    if (flags != 0) {
+        error = LpuErrorCode::InvalidDescriptor;
+        return false;
+    }
+
+    const uint32_t a_addr = loadLe32(bytes, 0x0c);
+    const uint32_t a_offset = loadLe32(bytes, 0x10);
+    const uint32_t b_saddr = loadLe32(bytes, 0x14);
+    const uint32_t d_taddr = loadLe32(bytes, 0x18);
+    const uint32_t d_offset = loadLe32(bytes, 0x1c);
+    const uint32_t stride_a = loadLe32(bytes, 0x20);
+    const uint32_t stride_b = loadLe32(bytes, 0x24);
+    const uint32_t stride_d = loadLe32(bytes, 0x28);
+    const uint32_t layout_word = loadLe32(bytes, 0x2c);
+    const uint8_t layout_a = byteAt(layout_word, 0);
+    const uint8_t layout_b = byteAt(layout_word, 8);
+    const uint8_t layout_d = byteAt(layout_word, 16);
+    const uint8_t reserved2 = byteAt(layout_word, 24);
+    if (layout_a != 0 || layout_b != 0 || layout_d != 0 ||
+        reserved2 != 0) {
+        error = LpuErrorCode::UnsupportedShape;
+        return false;
+    }
+
+    const uint32_t row_scale_ptr = loadLe32(bytes, 0x30);
+    const uint32_t a_scale_desc = loadLe32(bytes, 0x34);
+    const uint32_t b_scale_desc = loadLe32(bytes, 0x38);
+    if (static_cast<MmaAccMode>(acc_mode) ==
+        MmaAccMode::RowScaleAccumulate) {
+        if (row_scale_ptr == 0 ||
+            !smem.containsLocal(row_scale_ptr, 256)) {
+            error = LpuErrorCode::InvalidDescriptor;
+            return false;
+        }
+    } else if (row_scale_ptr != 0) {
+        error = LpuErrorCode::InvalidDescriptor;
+        return false;
+    }
+    if (a_scale_desc != 0 || b_scale_desc != 0) {
+        error = LpuErrorCode::UnsupportedShape;
+        return false;
+    }
+    if (bytes.size() == mmaExtendedDescriptorSize) {
+        for (uint64_t offset = mmaBaseDescriptorSize;
+             offset < mmaExtendedDescriptorSize; ++offset) {
+            if (bytes[offset] != 0) {
+                error = LpuErrorCode::UnsupportedShape;
+                return false;
+            }
+        }
+    }
+
+    if (static_cast<TensorSpace>(a_source) == TensorSpace::Smem &&
+        !smem.containsLocal(a_addr, mmaOperandBytes)) {
+        error = LpuErrorCode::BoundsFault;
+        return false;
+    }
+    if (!smem.containsLocal(b_saddr, mmaOperandBytes)) {
+        error = LpuErrorCode::BoundsFault;
+        return false;
+    }
+
+    parsed = MmaDescriptorSnapshot{};
+    std::copy_n(bytes.begin(),
+                std::min<std::size_t>(bytes.size(), parsed.rawDesc.size()),
+                parsed.rawDesc.begin());
+    parsed.shapeId = shape_id;
+    parsed.dotKind = static_cast<DotKind>(dot_kind);
+    parsed.accMode = static_cast<MmaAccMode>(acc_mode);
+    parsed.aSource = static_cast<TensorSpace>(a_source);
+    parsed.bSource = TensorSpace::Smem;
+    if (parsed.aSource == TensorSpace::Smem) {
+        parsed.aSaddr = a_addr;
+    } else {
+        parsed.aTaddr = TAddr{a_addr};
+    }
+    parsed.aOffset = a_offset;
+    parsed.bSaddr = b_saddr;
+    parsed.dTaddr = TAddr{d_taddr};
+    parsed.dOffset = d_offset;
+    parsed.strideA = stride_a;
+    parsed.strideB = stride_b;
+    parsed.strideD = stride_d;
+    parsed.layoutA = parsed.aSource == TensorSpace::Smem ?
+        smemLinearLayoutRow() : tmemLinearLayoutRow();
+    parsed.layoutB = smemLinearLayoutRow();
+    parsed.layoutD = tmemResultCDLinearLayoutRow();
+    parsed.rowScalePtr = row_scale_ptr;
+    parsed.aScaleDesc = a_scale_desc;
+    parsed.bScaleDesc = b_scale_desc;
+    error = LpuErrorCode::None;
+    return true;
+}
+
 LpuStatus
 TensorFrontEnd::makeTcpDescriptorSnapshot(
     const TensorFrontEndTcpReq &req, DescriptorSnapshot &snapshot,
@@ -543,9 +892,107 @@ TensorFrontEnd::makeTcpDescriptorSnapshot(
     return LpuStatus::Accept;
 }
 
+LpuStatus
+TensorFrontEnd::makeMmaDescriptorSnapshot(
+    const TensorFrontEndMmaReq &req, DescriptorSnapshot &snapshot,
+    LpuErrorCode &error)
+{
+    const Addr desc_ptr = static_cast<Addr>(req.o3.descriptorWord);
+    if ((desc_ptr % descriptorAlignment) != 0 ||
+        !smem.contains(desc_ptr, mmaBaseDescriptorSize)) {
+        error = LpuErrorCode::BoundsFault;
+        return LpuStatus::Reject;
+    }
+
+    const uint64_t epoch = currentDescriptorEpoch(req.o3.contextId);
+    if (descriptorBuffer.lookup(
+            req.o3.contextId, desc_ptr, epoch, XtmOpcode::TmmaLaunch,
+            snapshot)) {
+        ++descriptorBufferHits;
+        if (sharedStats != nullptr) {
+            sharedStats->recordDescriptorSnapshot(snapshot, 0, true);
+        }
+        return LpuStatus::Accept;
+    }
+
+    std::vector<uint8_t> bytes;
+    auto status = smem.readDescriptor(
+        desc_ptr, mmaBaseDescriptorSize, bytes, error,
+        req.header.debugId);
+    if (status != LpuStatus::Accept) {
+        return status;
+    }
+    if (bytes.size() != mmaBaseDescriptorSize) {
+        error = LpuErrorCode::InvalidDescriptor;
+        return LpuStatus::Reject;
+    }
+
+    const uint32_t header = loadLe32(bytes, 0);
+    const uint8_t length = byteAt(header, 16);
+    if ((length != mmaBaseDescriptorSize &&
+         length != mmaExtendedDescriptorSize) ||
+        !smem.contains(desc_ptr, length)) {
+        error = LpuErrorCode::BoundsFault;
+        return LpuStatus::Reject;
+    }
+    if (length == mmaExtendedDescriptorSize) {
+        status = smem.readDescriptor(
+            desc_ptr, length, bytes, error, req.header.debugId);
+        if (status != LpuStatus::Accept) {
+            return status;
+        }
+    }
+    ++descriptorFetches;
+
+    MmaDescriptorSnapshot parsed_mma;
+    if (!parseMmaDescriptor(bytes, parsed_mma, error)) {
+        return LpuStatus::Reject;
+    }
+
+    ParsedTensorDescriptor parsed;
+    parsed.type = byteAt(header, 0);
+    parsed.version = byteAt(header, 8);
+    parsed.length = length;
+    parsed.flags = loadLe32(bytes, 0x08);
+
+    snapshot = DescriptorSnapshot{};
+    snapshot.valid = true;
+    snapshot.contextId = req.o3.contextId;
+    snapshot.descPtr = desc_ptr;
+    snapshot.descEpoch = epoch;
+    snapshot.opcode = XtmOpcode::TmmaLaunch;
+    snapshot.parsed = parsed;
+    snapshot.bytes = std::move(bytes);
+    snapshot.digest = descriptorDigest(snapshot.bytes);
+    snapshot.debugId = req.header.debugId;
+    snapshot.debugId.descriptorId = desc_ptr;
+    if (sharedStats != nullptr) {
+        sharedStats->recordDescriptorSnapshot(snapshot);
+    }
+    return LpuStatus::Accept;
+}
+
 TensorFrontEndAcceptResp
 TensorFrontEnd::reject(
     const TensorFrontEndTcpReq &req, LpuErrorCode error) const
+{
+    TensorFrontEndAcceptResp resp;
+    resp.header.sourceModule = "TensorFrontEnd";
+    resp.header.destModule = req.header.sourceModule;
+    resp.header.status = LpuStatus::Reject;
+    resp.header.error = error;
+    resp.header.tid = req.header.tid;
+    resp.header.seqNum = req.header.seqNum;
+    resp.header.debugId = req.header.debugId;
+    resp.status = LpuStatus::Reject;
+    resp.error = error;
+    resp.debugId = req.header.debugId;
+    return resp;
+}
+
+TensorFrontEndAcceptResp
+TensorFrontEnd::reject(
+    const TensorFrontEndMmaReq &req, LpuErrorCode error) const
 {
     TensorFrontEndAcceptResp resp;
     resp.header.sourceModule = "TensorFrontEnd";
@@ -599,11 +1046,44 @@ TensorFrontEnd::stall(
     return resp;
 }
 
+TensorFrontEndAcceptResp
+TensorFrontEnd::stall(
+    const TensorFrontEndMmaReq &req, Tick retry_after,
+    LpuBackpressureClass backpressure) const
+{
+    TensorFrontEndAcceptResp resp;
+    resp.header.sourceModule = "TensorFrontEnd";
+    resp.header.destModule = req.header.sourceModule;
+    resp.header.status = LpuStatus::Stall;
+    resp.header.backpressure = backpressure;
+    resp.header.retryAfter = retry_after;
+    resp.header.tid = req.header.tid;
+    resp.header.seqNum = req.header.seqNum;
+    resp.header.debugId = req.header.debugId;
+    resp.status = LpuStatus::Stall;
+    resp.retryAfter = retry_after;
+    resp.debugId = req.header.debugId;
+    return resp;
+}
+
 TensorFrontEnd::TfeAcceptBundle *
 TensorFrontEnd::findPendingTcpBundle(const RobKey &rob_key)
 {
     for (auto &bundle : pendingTcpPublishes) {
-        if (bundle.robKey == rob_key) {
+        if (bundle.robKey == rob_key &&
+            bundle.tcpQueue.kind == DownstreamReservationKind::TcpQueue) {
+            return &bundle;
+        }
+    }
+    return nullptr;
+}
+
+TensorFrontEnd::TfeAcceptBundle *
+TensorFrontEnd::findPendingMmaBundle(const RobKey &rob_key)
+{
+    for (auto &bundle : pendingTcpPublishes) {
+        if (bundle.robKey == rob_key &&
+            bundle.tcpQueue.kind == DownstreamReservationKind::MmaQueue) {
             return &bundle;
         }
     }
@@ -785,12 +1265,130 @@ TensorFrontEnd::acceptTcp(const TensorFrontEndTcpReq &req)
 }
 
 TensorFrontEndAcceptResp
+TensorFrontEnd::acceptMma(const TensorFrontEndMmaReq &req)
+{
+    if (auto *pending = findPendingMmaBundle(req.robKey)) {
+        TensorFrontEndAcceptResp resp;
+        resp.header.sourceModule = "TensorFrontEnd";
+        resp.header.destModule = req.header.sourceModule;
+        resp.header.status = LpuStatus::Accept;
+        resp.header.tid = req.header.tid;
+        resp.header.seqNum = req.header.seqNum;
+        resp.header.debugId = pending->completion.debugId;
+        resp.status = LpuStatus::Accept;
+        resp.publishedToken = pending->completion.provisionalToken;
+        resp.debugId = pending->completion.debugId;
+        return resp;
+    }
+
+    DescriptorSnapshot descriptor_snapshot;
+    LpuErrorCode descriptor_error = LpuErrorCode::None;
+    auto descriptor_status = makeMmaDescriptorSnapshot(
+        req, descriptor_snapshot, descriptor_error);
+    if (descriptor_status == LpuStatus::Stall ||
+        descriptor_status == LpuStatus::Replay) {
+        return stall(
+            req, curTick() + 1, LpuBackpressureClass::RetryAfterTick);
+    }
+    if (descriptor_status != LpuStatus::Accept) {
+        return reject(req, descriptor_error);
+    }
+
+    const TfeAcceptId accept_id = acceptIdFor(req.robKey);
+    auto reserve_resp = completionTable.reserveAccept(
+        makeReserveReq(req, accept_id, descriptor_snapshot));
+
+    if (reserve_resp.status == LpuStatus::Stall) {
+        TensorFrontEndAcceptResp resp;
+        resp.header.sourceModule = "TensorFrontEnd";
+        resp.header.destModule = req.header.sourceModule;
+        resp.header.status = LpuStatus::Stall;
+        resp.header.backpressure = reserve_resp.header.backpressure;
+        resp.header.retryAfter = reserve_resp.retryAfter;
+        resp.header.tid = req.header.tid;
+        resp.header.seqNum = req.header.seqNum;
+        resp.header.debugId = req.header.debugId;
+        resp.status = LpuStatus::Stall;
+        resp.retryAfter = reserve_resp.retryAfter;
+        resp.debugId = req.header.debugId;
+        return resp;
+    }
+
+    if (reserve_resp.status != LpuStatus::Accept) {
+        return reject(req, reserve_resp.error);
+    }
+
+    TfeAcceptBundle bundle;
+    bundle.acceptId = accept_id;
+    bundle.robKey = req.robKey;
+    bundle.completion = reserve_resp.reservation;
+    bundle.descriptorSnapshot = descriptor_snapshot;
+    bundle.tcpQueue = reserveMmaQueue(req, reserve_resp.reservation);
+    if (!bundle.tcpQueue.creditHeld ||
+        bundle.tcpQueue.state != TfeReservationState::Reserved) {
+        completionTable.abortAccept(
+            makeAbortReq(req, bundle, TfeReservationAbortReason::Stall));
+        return stall(req, curTick() + 1, LpuBackpressureClass::QueueFull);
+    }
+
+    if (!commitTcpQueueReservation(bundle)) {
+        abortTcpQueueReservation(bundle.tcpQueue,
+                                 TfeReservationAbortReason::Reject);
+        completionTable.abortAccept(
+            makeAbortReq(req, bundle, TfeReservationAbortReason::Reject));
+        return reject(req, LpuErrorCode::InternalInvariant);
+    }
+    if (!enqueueMmaSchedulerReservation(req, bundle)) {
+        abortTcpQueueReservation(bundle.tcpQueue,
+                                 TfeReservationAbortReason::Reject);
+        completionTable.abortAccept(
+            makeAbortReq(req, bundle, TfeReservationAbortReason::Reject));
+        return reject(req, LpuErrorCode::InternalInvariant);
+    }
+
+    DPRINTF(LpuTFE,
+            "%s T5 commits typed MMA queue accept bundle "
+            "[tid:%u] [sn:%llu] acceptId=%llu\n",
+            frontendName.c_str(), req.robKey.tid, req.robKey.seqNum,
+            static_cast<unsigned long long>(bundle.acceptId));
+
+    auto commit_resp = completionTable.commitAccept(
+        makeCommitReq(req, bundle));
+    if (commit_resp.status != LpuStatus::Accept) {
+        abortTcpQueueReservation(bundle.tcpQueue,
+                                 TfeReservationAbortReason::Reject);
+        completionTable.abortAccept(
+            makeAbortReq(req, bundle, TfeReservationAbortReason::Reject));
+        return reject(req, commit_resp.error);
+    }
+
+    descriptorBuffer.fill(descriptor_snapshot);
+    ++descriptorBufferFills;
+    pendingTcpPublishes.push_back(bundle);
+    ++acceptedUopSeq;
+    lastDescriptorDigest = descriptor_snapshot.digest;
+
+    TensorFrontEndAcceptResp resp;
+    resp.header.sourceModule = "TensorFrontEnd";
+    resp.header.destModule = req.header.sourceModule;
+    resp.header.status = LpuStatus::Accept;
+    resp.header.tid = req.header.tid;
+    resp.header.seqNum = req.header.seqNum;
+    resp.header.debugId = commit_resp.debugId;
+    resp.status = LpuStatus::Accept;
+    resp.publishedToken = commit_resp.publishedToken;
+    resp.debugId = commit_resp.debugId;
+    return resp;
+}
+
+TensorFrontEndAcceptResp
 TensorFrontEnd::finalizePublishedTcp(
     const TensorFrontEndTcpReq &req, Token published_token)
 {
     for (auto it = pendingTcpPublishes.begin();
          it != pendingTcpPublishes.end(); ++it) {
         if (!(it->robKey == req.robKey) ||
+            it->tcpQueue.kind != DownstreamReservationKind::TcpQueue ||
             it->completion.provisionalToken.bits != published_token.bits) {
             continue;
         }
@@ -802,6 +1400,47 @@ TensorFrontEnd::finalizePublishedTcp(
         }
 
         if (!publishTcpSchedulerReservation(req, *it, published_token)) {
+            return reject(req, LpuErrorCode::InternalInvariant);
+        }
+        releaseTcpQueueReservation(it->tcpQueue, published_token);
+        lastDescriptorDigest = it->descriptorSnapshot.digest;
+
+        TensorFrontEndAcceptResp resp;
+        resp.header.sourceModule = "TensorFrontEnd";
+        resp.header.destModule = req.header.sourceModule;
+        resp.header.status = LpuStatus::Accept;
+        resp.header.tid = req.header.tid;
+        resp.header.seqNum = req.header.seqNum;
+        resp.header.debugId = snapshot.debugId;
+        resp.status = LpuStatus::Accept;
+        resp.publishedToken = published_token;
+        resp.debugId = snapshot.debugId;
+        pendingTcpPublishes.erase(it);
+        return resp;
+    }
+
+    return reject(req, LpuErrorCode::StaleToken);
+}
+
+TensorFrontEndAcceptResp
+TensorFrontEnd::finalizePublishedMma(
+    const TensorFrontEndMmaReq &req, Token published_token)
+{
+    for (auto it = pendingTcpPublishes.begin();
+         it != pendingTcpPublishes.end(); ++it) {
+        if (!(it->robKey == req.robKey) ||
+            it->tcpQueue.kind != DownstreamReservationKind::MmaQueue ||
+            it->completion.provisionalToken.bits != published_token.bits) {
+            continue;
+        }
+
+        const auto snapshot = completionTable.peekToken(published_token);
+        if (!snapshot.valid) {
+            return stall(
+                req, curTick() + 1, LpuBackpressureClass::RetryAfterTick);
+        }
+
+        if (!publishMmaSchedulerReservation(req, *it, published_token)) {
             return reject(req, LpuErrorCode::InternalInvariant);
         }
         releaseTcpQueueReservation(it->tcpQueue, published_token);
@@ -880,6 +1519,7 @@ TensorFrontEnd::serialize(CheckpointOut &cp) const
     std::vector<uint64_t> snapshotDescPtrs;
     std::vector<uint64_t> snapshotEpochs;
     std::vector<uint64_t> snapshotOpcodes;
+    std::vector<uint64_t> snapshotByteSizes;
     std::vector<uint64_t> snapshotBytes;
     std::vector<uint64_t> snapshotDigests;
     std::vector<uint64_t> snapshotDebugTids;
@@ -891,11 +1531,13 @@ TensorFrontEnd::serialize(CheckpointOut &cp) const
     std::vector<uint64_t> descriptorEpochValues;
 
     for (const auto &bundle : pendingTcpPublishes) {
-        fatal_if(bundle.descriptorSnapshot.bytes.size() != tcpDescriptorSize,
-                 "%s cannot checkpoint pending TCP publish with %zu-byte "
+        const auto snapshot_size = bundle.descriptorSnapshot.bytes.size();
+        fatal_if(snapshot_size != tcpDescriptorSize &&
+                 snapshot_size != mmaBaseDescriptorSize &&
+                 snapshot_size != mmaExtendedDescriptorSize,
+                 "%s cannot checkpoint pending publish with %zu-byte "
                  "descriptor snapshot\n",
-                 frontendName.c_str(),
-                 bundle.descriptorSnapshot.bytes.size());
+                 frontendName.c_str(), snapshot_size);
         acceptIds.push_back(bundle.acceptId);
         robTids.push_back(bundle.robKey.tid);
         robSeqNums.push_back(bundle.robKey.seqNum);
@@ -943,6 +1585,7 @@ TensorFrontEnd::serialize(CheckpointOut &cp) const
         snapshotEpochs.push_back(bundle.descriptorSnapshot.descEpoch);
         snapshotOpcodes.push_back(
             static_cast<uint64_t>(bundle.descriptorSnapshot.opcode));
+        snapshotByteSizes.push_back(snapshot_size);
         for (auto byte : bundle.descriptorSnapshot.bytes) {
             snapshotBytes.push_back(byte);
         }
@@ -1025,6 +1668,7 @@ TensorFrontEnd::serialize(CheckpointOut &cp) const
     arrayParamOut(cp, "tfePendingSnapshotDescPtr", snapshotDescPtrs);
     arrayParamOut(cp, "tfePendingSnapshotEpoch", snapshotEpochs);
     arrayParamOut(cp, "tfePendingSnapshotOpcode", snapshotOpcodes);
+    arrayParamOut(cp, "tfePendingSnapshotByteSize", snapshotByteSizes);
     arrayParamOut(cp, "tfePendingSnapshotBytes", snapshotBytes);
     arrayParamOut(cp, "tfePendingSnapshotDigest", snapshotDigests);
     arrayParamOut(cp, "tfePendingSnapshotDebugTid", snapshotDebugTids);
@@ -1078,6 +1722,7 @@ TensorFrontEnd::unserialize(CheckpointIn &cp)
     std::vector<uint64_t> snapshotDescPtrs;
     std::vector<uint64_t> snapshotEpochs;
     std::vector<uint64_t> snapshotOpcodes;
+    std::vector<uint64_t> snapshotByteSizes;
     std::vector<uint64_t> snapshotBytes;
     std::vector<uint64_t> snapshotDigests;
     std::vector<uint64_t> snapshotDebugTids;
@@ -1151,6 +1796,7 @@ TensorFrontEnd::unserialize(CheckpointIn &cp)
     arrayParamIn(cp, "tfePendingSnapshotDescPtr", snapshotDescPtrs);
     arrayParamIn(cp, "tfePendingSnapshotEpoch", snapshotEpochs);
     arrayParamIn(cp, "tfePendingSnapshotOpcode", snapshotOpcodes);
+    arrayParamIn(cp, "tfePendingSnapshotByteSize", snapshotByteSizes);
     arrayParamIn(cp, "tfePendingSnapshotBytes", snapshotBytes);
     arrayParamIn(cp, "tfePendingSnapshotDigest", snapshotDigests);
     arrayParamIn(cp, "tfePendingSnapshotDebugTid", snapshotDebugTids);
@@ -1196,7 +1842,7 @@ TensorFrontEnd::unserialize(CheckpointIn &cp)
              snapshotDescPtrs.size() != pendingCount ||
              snapshotEpochs.size() != pendingCount ||
              snapshotOpcodes.size() != pendingCount ||
-             snapshotBytes.size() != pendingCount * tcpDescriptorSize ||
+             snapshotByteSizes.size() != pendingCount ||
              snapshotDigests.size() != pendingCount ||
              snapshotDebugTids.size() != pendingCount ||
              snapshotDebugSeqNums.size() != pendingCount ||
@@ -1204,6 +1850,21 @@ TensorFrontEnd::unserialize(CheckpointIn &cp)
              snapshotDebugDescriptorIds.size() != pendingCount ||
              snapshotDebugModuleIds.size() != pendingCount,
              "%s checkpoint TFE pending TCP arrays have inconsistent sizes\n",
+             frontendName.c_str());
+    uint64_t total_snapshot_bytes = 0;
+    for (auto size : snapshotByteSizes) {
+        fatal_if(size != tcpDescriptorSize &&
+                 size != mmaBaseDescriptorSize &&
+                 size != mmaExtendedDescriptorSize,
+                 "%s checkpoint TFE pending descriptor snapshot has "
+                 "invalid byte size %llu\n",
+                 frontendName.c_str(),
+                 static_cast<unsigned long long>(size));
+        total_snapshot_bytes += size;
+    }
+    fatal_if(snapshotBytes.size() != total_snapshot_bytes,
+             "%s checkpoint TFE pending descriptor byte stream has "
+             "inconsistent size\n",
              frontendName.c_str());
     fatal_if(completionReleaseRecordOwners.size() !=
                  completionReleaseRecordMasks.size() ||
@@ -1230,6 +1891,7 @@ TensorFrontEnd::unserialize(CheckpointIn &cp)
 
     pendingTcpPublishes.clear();
     std::size_t release_record_index = 0;
+    std::size_t snapshot_byte_offset = 0;
     for (uint64_t i = 0; i < pendingCount; ++i) {
         TfeAcceptBundle bundle;
         bundle.acceptId = acceptIds[i];
@@ -1322,14 +1984,14 @@ TensorFrontEnd::unserialize(CheckpointIn &cp)
         bundle.descriptorSnapshot.descEpoch = snapshotEpochs[i];
         bundle.descriptorSnapshot.opcode =
             static_cast<XtmOpcode>(snapshotOpcodes[i]);
-        const auto snapshot_byte_offset = i * tcpDescriptorSize;
         bundle.descriptorSnapshot.bytes.clear();
-        bundle.descriptorSnapshot.bytes.reserve(tcpDescriptorSize);
-        for (uint64_t byte = 0; byte < tcpDescriptorSize; ++byte) {
+        bundle.descriptorSnapshot.bytes.reserve(snapshotByteSizes[i]);
+        for (uint64_t byte = 0; byte < snapshotByteSizes[i]; ++byte) {
             bundle.descriptorSnapshot.bytes.push_back(
                 static_cast<uint8_t>(
                     snapshotBytes[snapshot_byte_offset + byte]));
         }
+        snapshot_byte_offset += snapshotByteSizes[i];
         bundle.descriptorSnapshot.digest = snapshotDigests[i];
         bundle.descriptorSnapshot.debugId.tid =
             static_cast<ThreadID>(snapshotDebugTids[i]);
@@ -1342,18 +2004,42 @@ TensorFrontEnd::unserialize(CheckpointIn &cp)
         bundle.descriptorSnapshot.debugId.moduleId =
             static_cast<uint32_t>(snapshotDebugModuleIds[i]);
         LpuErrorCode snapshot_error = LpuErrorCode::None;
-        fatal_if(!parseTcpDescriptor(bundle.descriptorSnapshot.bytes,
-                                     bundle.descriptorSnapshot.parsed,
-                                     snapshot_error) ||
+        bool parsed_ok = false;
+        if (bundle.tcpQueue.kind == DownstreamReservationKind::TcpQueue &&
+            bundle.descriptorSnapshot.opcode == XtmOpcode::Tcp) {
+            parsed_ok = parseTcpDescriptor(
+                bundle.descriptorSnapshot.bytes,
+                bundle.descriptorSnapshot.parsed, snapshot_error);
+        } else if (bundle.tcpQueue.kind ==
+                       DownstreamReservationKind::MmaQueue &&
+                   bundle.descriptorSnapshot.opcode ==
+                       XtmOpcode::TmmaLaunch) {
+            MmaDescriptorSnapshot parsed_mma;
+            parsed_ok = parseMmaDescriptor(
+                bundle.descriptorSnapshot.bytes, parsed_mma,
+                snapshot_error);
+            if (parsed_ok) {
+                bundle.descriptorSnapshot.parsed.type =
+                    mmaDescriptorType;
+                bundle.descriptorSnapshot.parsed.version =
+                    mmaDescriptorVersion;
+                bundle.descriptorSnapshot.parsed.length =
+                    bundle.descriptorSnapshot.bytes.size();
+            }
+        }
+        fatal_if(!parsed_ok ||
                  bundle.descriptorSnapshot.digest !=
                      descriptorDigest(bundle.descriptorSnapshot.bytes),
-                 "%s checkpoint TFE pending TCP descriptor snapshot %llu is "
+                 "%s checkpoint TFE pending descriptor snapshot %llu is "
                  "invalid\n",
                  frontendName.c_str(), static_cast<unsigned long long>(i));
-        fatal_if(bundle.tcpQueue.kind != DownstreamReservationKind::TcpQueue ||
+        fatal_if((bundle.tcpQueue.kind !=
+                      DownstreamReservationKind::TcpQueue &&
+                  bundle.tcpQueue.kind !=
+                      DownstreamReservationKind::MmaQueue) ||
                  !bundle.downstreamReservationsCommitted(),
                  "%s checkpoint TFE pending publish is not a committed "
-                 "typed TCP reservation\n",
+                 "typed reservation\n",
                  frontendName.c_str());
         pendingTcpPublishes.push_back(bundle);
     }
