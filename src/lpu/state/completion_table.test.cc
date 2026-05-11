@@ -1,6 +1,9 @@
 #include <gtest/gtest.h>
 
+#include <fstream>
+
 #include "base/gtest/cur_tick_fake.hh"
+#include "base/gtest/serialization_fixture.hh"
 #include "base/statistics.hh"
 #include "lpu/common/lpu_stats.hh"
 #include "lpu/common/lpu_trace.hh"
@@ -18,6 +21,10 @@ namespace gem5::lpu
 {
 
 GTestTickHandler tickHandler;
+
+class CompletionTableSerializationTest : public SerializationFixture
+{
+};
 
 namespace
 {
@@ -178,6 +185,79 @@ TEST(CompletionTableStatsTest, SharedStatsRecordsLifecycleOnce)
     EXPECT_GT(shared_stats.trace.recordsEmitted.value(), 0);
     EXPECT_EQ(shared_stats.trace.recordsDropped.value(), 0);
     EXPECT_EQ(trace_sink.dropped(), 0);
+}
+
+TEST_F(CompletionTableSerializationTest, CheckpointRestoresBusyTokenResume)
+{
+    statistics::Group source_stats{nullptr};
+    CompletionTable table{"completion_checkpoint_source", 8, &source_stats};
+
+    tickHandler.setCurTick(1);
+    auto reservation = reserve(table, 1, 100, CompletionEngine::Dma);
+    ASSERT_EQ(reservation.status, LpuStatus::Accept);
+    auto accept = commitAccept(table, reservation.reservation, 100);
+    ASSERT_EQ(accept.status, LpuStatus::Accept);
+    commitCycle(table);
+
+    const Token token = accept.publishedToken;
+    auto snapshot = table.peekToken(token);
+    ASSERT_TRUE(snapshot.valid);
+    EXPECT_EQ(snapshot.engine, CompletionEngine::Dma);
+    EXPECT_EQ(snapshot.debugId.seqNum, 100);
+    EXPECT_TRUE(table.hasSerializableLiveState());
+    EXPECT_EQ(table.drain(), DrainState::Drained);
+
+    {
+        std::ofstream cp(getCptPath());
+        Serializable::ScopedCheckpointSection scs(cp, "CompletionTable");
+        table.serialize(cp);
+    }
+
+    statistics::Group restored_stats{nullptr};
+    CompletionTable restored{"completion_checkpoint_restored", 8,
+                             &restored_stats};
+    {
+        CheckpointIn cp(getDirName());
+        Serializable::ScopedCheckpointSection scs(cp, "CompletionTable");
+        restored.unserialize(cp);
+    }
+
+    snapshot = restored.peekToken(token);
+    ASSERT_TRUE(snapshot.valid);
+    EXPECT_EQ(snapshot.slot, decodeToken(token).slot);
+    EXPECT_EQ(snapshot.epoch, decodeToken(token).epoch);
+    EXPECT_EQ(snapshot.engine, CompletionEngine::Dma);
+    EXPECT_EQ(snapshot.debugId.tid, 0);
+    EXPECT_EQ(snapshot.debugId.seqNum, 100);
+    EXPECT_EQ(snapshot.debugId.tokenBits, token.bits);
+    EXPECT_TRUE(restored.hasSerializableLiveState());
+    EXPECT_EQ(restored.drain(), DrainState::Drained);
+
+    auto busy = query(restored, token, 100);
+    ASSERT_EQ(busy.status, LpuStatus::Accept);
+    EXPECT_FALSE(busy.terminalVisible);
+    commitCycle(restored);
+
+    tickHandler.setCurTick(10);
+    auto exec = update(
+        restored, token, CompletionUpdateKind::ExecDone, 100);
+    ASSERT_EQ(exec.status, LpuStatus::Accept);
+    commitCycle(restored);
+
+    tickHandler.setCurTick(14);
+    auto visible = update(
+        restored, token, CompletionUpdateKind::VisDoneOk, 100);
+    ASSERT_EQ(visible.status, LpuStatus::Accept);
+    commitCycle(restored);
+
+    auto done = query(restored, token, 100);
+    ASSERT_EQ(done.status, LpuStatus::DoneOk);
+    EXPECT_TRUE(done.terminalVisible);
+    EXPECT_TRUE(done.observedThisCycle);
+    commitCycle(restored);
+
+    EXPECT_FALSE(restored.peekToken(token).valid);
+    EXPECT_FALSE(restored.hasSerializableLiveState());
 }
 
 } // namespace gem5::lpu
