@@ -1,6 +1,7 @@
 #include "lpu/tcp/tcp_engine.hh"
 
 #include <algorithm>
+#include <string>
 
 #include "base/logging.hh"
 #include "base/trace.hh"
@@ -23,6 +24,292 @@ const char *
 dirName(TcpDirection dir)
 {
     return dir == TcpDirection::SmemToTmem ? "s2t" : "t2s";
+}
+
+void
+serializeDebugId(CheckpointOut &cp, const std::string &prefix,
+                 const DebugId &debug_id)
+{
+    paramOut(cp, prefix + "Tid", debug_id.tid);
+    paramOut(cp, prefix + "SeqNum", debug_id.seqNum);
+    paramOut(cp, prefix + "TokenBits", debug_id.tokenBits);
+    paramOut(cp, prefix + "DescriptorId", debug_id.descriptorId);
+    paramOut(cp, prefix + "ModuleId", debug_id.moduleId);
+}
+
+DebugId
+unserializeDebugId(CheckpointIn &cp, const std::string &prefix)
+{
+    DebugId debug_id;
+    paramIn(cp, prefix + "Tid", debug_id.tid);
+    paramIn(cp, prefix + "SeqNum", debug_id.seqNum);
+    paramIn(cp, prefix + "TokenBits", debug_id.tokenBits);
+    paramIn(cp, prefix + "DescriptorId", debug_id.descriptorId);
+    paramIn(cp, prefix + "ModuleId", debug_id.moduleId);
+    return debug_id;
+}
+
+void
+serializeHeader(CheckpointOut &cp, const std::string &prefix,
+                const LpuReqHeader &header)
+{
+    const uint64_t lifetime = static_cast<uint64_t>(header.lifetime);
+    const uint64_t ownership = static_cast<uint64_t>(header.ownership);
+    const uint64_t backpressure = static_cast<uint64_t>(
+        header.backpressure);
+    paramOut(cp, prefix + "Lifetime", lifetime);
+    paramOut(cp, prefix + "Ownership", ownership);
+    paramOut(cp, prefix + "ReadyTick", header.readyTick);
+    paramOut(cp, prefix + "DeadlineTick", header.deadlineTick);
+    paramOut(cp, prefix + "Tid", header.tid);
+    paramOut(cp, prefix + "ContextId", header.contextId);
+    paramOut(cp, prefix + "SeqNum", header.seqNum);
+    paramOut(cp, prefix + "Backpressure", backpressure);
+    serializeDebugId(cp, prefix + "Debug", header.debugId);
+}
+
+LpuReqHeader
+unserializeHeader(CheckpointIn &cp, const std::string &prefix)
+{
+    LpuReqHeader header;
+    uint64_t lifetime = 0;
+    uint64_t ownership = 0;
+    uint64_t backpressure = 0;
+    paramIn(cp, prefix + "Lifetime", lifetime);
+    paramIn(cp, prefix + "Ownership", ownership);
+    paramIn(cp, prefix + "ReadyTick", header.readyTick);
+    paramIn(cp, prefix + "DeadlineTick", header.deadlineTick);
+    paramIn(cp, prefix + "Tid", header.tid);
+    paramIn(cp, prefix + "ContextId", header.contextId);
+    paramIn(cp, prefix + "SeqNum", header.seqNum);
+    paramIn(cp, prefix + "Backpressure", backpressure);
+    header.debugId = unserializeDebugId(cp, prefix + "Debug");
+    header.sourceModule = "TcpEngineCheckpoint";
+    header.destModule = "TcpEngine";
+    header.lifetime = static_cast<PayloadLifetime>(lifetime);
+    header.ownership = static_cast<PayloadOwnership>(ownership);
+    header.copyMovePolicy = "restore-tcp-payload";
+    header.backpressure = static_cast<LpuBackpressureClass>(backpressure);
+    return header;
+}
+
+void
+serializeLayoutRow(CheckpointOut &cp, const std::string &prefix,
+                   const LayoutRow &row)
+{
+    const uint64_t layout_row_id = static_cast<uint64_t>(row.layoutRowId);
+    const uint64_t layout_kind = static_cast<uint64_t>(row.layoutKind);
+    const uint64_t swizzle_mode = static_cast<uint64_t>(row.swizzleMode);
+    const uint64_t packet_mode = static_cast<uint64_t>(row.packetMode);
+    const uint64_t packet_phase_mode =
+        static_cast<uint64_t>(row.packetPhaseMode);
+    paramOut(cp, prefix + "LayoutRowId", layout_row_id);
+    paramOut(cp, prefix + "LayoutKind", layout_kind);
+    paramOut(cp, prefix + "SwizzleMode", swizzle_mode);
+    paramOut(cp, prefix + "PacketMode", packet_mode);
+    paramOut(cp, prefix + "PacketPhaseMode", packet_phase_mode);
+    paramOut(cp, prefix + "SchedulePhase", row.schedulePhase);
+    paramOut(cp, prefix + "AtomSizeBytes", row.atomSizeBytes);
+    paramOut(cp, prefix + "RowBytes", row.rowBytes);
+    paramOut(cp, prefix + "RowStride", row.rowStride);
+    paramOut(cp, prefix + "PanelStride", row.panelStride);
+    paramOut(cp, prefix + "AffectsSourceContract",
+             row.affectsSourceContract);
+    paramOut(cp, prefix + "AffectsBeatization", row.affectsBeatization);
+    paramOut(cp, prefix + "AffectsSinkLayout", row.affectsSinkLayout);
+}
+
+LayoutRow
+unserializeLayoutRow(CheckpointIn &cp, const std::string &prefix)
+{
+    LayoutRow row;
+    uint64_t layout_row_id = 0;
+    uint64_t layout_kind = 0;
+    uint64_t swizzle_mode = 0;
+    uint64_t packet_mode = 0;
+    uint64_t packet_phase_mode = 0;
+    paramIn(cp, prefix + "LayoutRowId", layout_row_id);
+    paramIn(cp, prefix + "LayoutKind", layout_kind);
+    paramIn(cp, prefix + "SwizzleMode", swizzle_mode);
+    paramIn(cp, prefix + "PacketMode", packet_mode);
+    paramIn(cp, prefix + "PacketPhaseMode", packet_phase_mode);
+    paramIn(cp, prefix + "SchedulePhase", row.schedulePhase);
+    paramIn(cp, prefix + "AtomSizeBytes", row.atomSizeBytes);
+    paramIn(cp, prefix + "RowBytes", row.rowBytes);
+    paramIn(cp, prefix + "RowStride", row.rowStride);
+    paramIn(cp, prefix + "PanelStride", row.panelStride);
+    paramIn(cp, prefix + "AffectsSourceContract",
+            row.affectsSourceContract);
+    paramIn(cp, prefix + "AffectsBeatization", row.affectsBeatization);
+    paramIn(cp, prefix + "AffectsSinkLayout", row.affectsSinkLayout);
+    row.layoutRowId = static_cast<LayoutRowId>(layout_row_id);
+    row.layoutKind = static_cast<LayoutKind>(layout_kind);
+    row.swizzleMode = static_cast<SwizzleMode>(swizzle_mode);
+    row.packetMode = static_cast<PacketMode>(packet_mode);
+    row.packetPhaseMode = static_cast<PacketPhaseMode>(packet_phase_mode);
+    return row;
+}
+
+void
+serializeTcpDescriptor(CheckpointOut &cp, const std::string &prefix,
+                       const TcpDescriptorSnapshot &desc)
+{
+    const uint64_t dir = static_cast<uint64_t>(desc.dir);
+    const uint64_t dtype = static_cast<uint64_t>(desc.dtype);
+    const uint64_t layout_kind = static_cast<uint64_t>(desc.layoutKind);
+    const uint64_t swizzle_mode = static_cast<uint64_t>(desc.swizzleMode);
+    const uint64_t packet_mode = static_cast<uint64_t>(desc.packetMode);
+    const uint64_t packet_phase_mode =
+        static_cast<uint64_t>(desc.packetPhaseMode);
+    const uint64_t pack_mode = static_cast<uint64_t>(desc.packMode);
+    const uint64_t accepted_fault = static_cast<uint64_t>(
+        desc.acceptedFault);
+    arrayParamOut(cp, prefix + "RawDesc", desc.rawDesc);
+    paramOut(cp, prefix + "Dir", dir);
+    paramOut(cp, prefix + "Saddr", desc.saddr);
+    paramOut(cp, prefix + "Taddr", desc.taddr.bits);
+    paramOut(cp, prefix + "TOffset", desc.tOffset);
+    paramOut(cp, prefix + "ElemCount", desc.elemCount);
+    paramOut(cp, prefix + "Dtype", dtype);
+    paramOut(cp, prefix + "LayoutKind", layout_kind);
+    paramOut(cp, prefix + "SwizzleMode", swizzle_mode);
+    paramOut(cp, prefix + "PacketMode", packet_mode);
+    paramOut(cp, prefix + "AtomSizeBytes", desc.atomSizeBytes);
+    paramOut(cp, prefix + "PacketPhaseMode", packet_phase_mode);
+    paramOut(cp, prefix + "PackMode", pack_mode);
+    paramOut(cp, prefix + "TransposeEnable", desc.transposeEnable);
+    paramOut(cp, prefix + "SplitEnable", desc.splitEnable);
+    paramOut(cp, prefix + "HalfSplitOffset", desc.halfSplitOffset);
+    paramOut(cp, prefix + "RepeatCount", desc.repeatCount);
+    paramOut(cp, prefix + "SStride", desc.sStride);
+    serializeLayoutRow(cp, prefix + "Smem", desc.smemLayoutRow);
+    serializeLayoutRow(cp, prefix + "Tmem", desc.tmemLayoutRow);
+    paramOut(cp, prefix + "AcceptedFault", accepted_fault);
+}
+
+TcpDescriptorSnapshot
+unserializeTcpDescriptor(CheckpointIn &cp, const std::string &prefix)
+{
+    TcpDescriptorSnapshot desc;
+    uint64_t dir = 0;
+    uint64_t dtype = 0;
+    uint64_t layout_kind = 0;
+    uint64_t swizzle_mode = 0;
+    uint64_t packet_mode = 0;
+    uint64_t packet_phase_mode = 0;
+    uint64_t pack_mode = 0;
+    uint64_t accepted_fault = 0;
+    arrayParamIn(cp, prefix + "RawDesc", desc.rawDesc.data(),
+                 desc.rawDesc.size());
+    paramIn(cp, prefix + "Dir", dir);
+    paramIn(cp, prefix + "Saddr", desc.saddr);
+    paramIn(cp, prefix + "Taddr", desc.taddr.bits);
+    paramIn(cp, prefix + "TOffset", desc.tOffset);
+    paramIn(cp, prefix + "ElemCount", desc.elemCount);
+    paramIn(cp, prefix + "Dtype", dtype);
+    paramIn(cp, prefix + "LayoutKind", layout_kind);
+    paramIn(cp, prefix + "SwizzleMode", swizzle_mode);
+    paramIn(cp, prefix + "PacketMode", packet_mode);
+    paramIn(cp, prefix + "AtomSizeBytes", desc.atomSizeBytes);
+    paramIn(cp, prefix + "PacketPhaseMode", packet_phase_mode);
+    paramIn(cp, prefix + "PackMode", pack_mode);
+    paramIn(cp, prefix + "TransposeEnable", desc.transposeEnable);
+    paramIn(cp, prefix + "SplitEnable", desc.splitEnable);
+    paramIn(cp, prefix + "HalfSplitOffset", desc.halfSplitOffset);
+    paramIn(cp, prefix + "RepeatCount", desc.repeatCount);
+    paramIn(cp, prefix + "SStride", desc.sStride);
+    desc.smemLayoutRow = unserializeLayoutRow(cp, prefix + "Smem");
+    desc.tmemLayoutRow = unserializeLayoutRow(cp, prefix + "Tmem");
+    paramIn(cp, prefix + "AcceptedFault", accepted_fault);
+    desc.dir = static_cast<TcpDirection>(dir);
+    desc.dtype = static_cast<TcpDType>(dtype);
+    desc.layoutKind = static_cast<LayoutKind>(layout_kind);
+    desc.swizzleMode = static_cast<SwizzleMode>(swizzle_mode);
+    desc.packetMode = static_cast<PacketMode>(packet_mode);
+    desc.packetPhaseMode = static_cast<PacketPhaseMode>(packet_phase_mode);
+    desc.packMode = static_cast<TcpPackMode>(pack_mode);
+    desc.acceptedFault = static_cast<LpuErrorCode>(accepted_fault);
+    return desc;
+}
+
+void
+serializeTcpEntry(CheckpointOut &cp, const std::string &prefix,
+                  const TcpQueueEntry &entry)
+{
+    const uint64_t ownership = static_cast<uint64_t>(entry.ownership);
+    serializeHeader(cp, prefix + "Header", entry.header);
+    paramOut(cp, prefix + "Token", entry.token.bits);
+    paramOut(cp, prefix + "DescriptorId", entry.descriptorId);
+    serializeTcpDescriptor(cp, prefix + "Desc", entry.desc);
+    paramOut(cp, prefix + "SourceRange", entry.sourceRange);
+    paramOut(cp, prefix + "DestRange", entry.destRange);
+    paramOut(cp, prefix + "Ownership", ownership);
+    paramOut(cp, prefix + "DescriptorDigest", entry.descriptorDigest);
+}
+
+TcpQueueEntry
+unserializeTcpEntry(CheckpointIn &cp, const std::string &prefix)
+{
+    TcpQueueEntry entry;
+    uint64_t ownership = 0;
+    entry.header = unserializeHeader(cp, prefix + "Header");
+    paramIn(cp, prefix + "Token", entry.token.bits);
+    paramIn(cp, prefix + "DescriptorId", entry.descriptorId);
+    entry.desc = unserializeTcpDescriptor(cp, prefix + "Desc");
+    paramIn(cp, prefix + "SourceRange", entry.sourceRange);
+    paramIn(cp, prefix + "DestRange", entry.destRange);
+    paramIn(cp, prefix + "Ownership", ownership);
+    paramIn(cp, prefix + "DescriptorDigest", entry.descriptorDigest);
+    entry.ownership = static_cast<PayloadOwnership>(ownership);
+    return entry;
+}
+
+void
+serializeTcpBeat(CheckpointOut &cp, const std::string &prefix,
+                 const TcpBeat &beat)
+{
+    const uint64_t dir = static_cast<uint64_t>(beat.dir);
+    paramOut(cp, prefix + "BeatId", beat.beatId);
+    paramOut(cp, prefix + "Token", beat.token.bits);
+    paramOut(cp, prefix + "Dir", dir);
+    paramOut(cp, prefix + "SmemAddr", beat.smemAddr);
+    paramOut(cp, prefix + "Taddr", beat.taddr.bits);
+    paramOut(cp, prefix + "TmemOffset", beat.tmemOffset);
+    paramOut(cp, prefix + "Elements", beat.elements);
+    paramOut(cp, prefix + "SourceBytes", beat.sourceBytes);
+    paramOut(cp, prefix + "DestBytes", beat.destBytes);
+    serializeLayoutRow(cp, prefix + "Source", beat.sourceLayoutRow);
+    serializeLayoutRow(cp, prefix + "Dest", beat.destLayoutRow);
+    arrayParamOut(cp, prefix + "SourcePayload", beat.sourcePayload);
+    arrayParamOut(cp, prefix + "DestPayload", beat.destPayload);
+    serializeDebugId(cp, prefix + "Debug", beat.debugId);
+    paramOut(cp, prefix + "Attempt", beat.attempt);
+}
+
+TcpBeat
+unserializeTcpBeat(CheckpointIn &cp, const std::string &prefix)
+{
+    TcpBeat beat;
+    uint64_t dir = 0;
+    paramIn(cp, prefix + "BeatId", beat.beatId);
+    paramIn(cp, prefix + "Token", beat.token.bits);
+    paramIn(cp, prefix + "Dir", dir);
+    paramIn(cp, prefix + "SmemAddr", beat.smemAddr);
+    paramIn(cp, prefix + "Taddr", beat.taddr.bits);
+    paramIn(cp, prefix + "TmemOffset", beat.tmemOffset);
+    paramIn(cp, prefix + "Elements", beat.elements);
+    paramIn(cp, prefix + "SourceBytes", beat.sourceBytes);
+    paramIn(cp, prefix + "DestBytes", beat.destBytes);
+    beat.sourceLayoutRow = unserializeLayoutRow(cp, prefix + "Source");
+    beat.destLayoutRow = unserializeLayoutRow(cp, prefix + "Dest");
+    arrayParamIn(cp, prefix + "SourcePayload", beat.sourcePayload.data(),
+                 beat.sourcePayload.size());
+    arrayParamIn(cp, prefix + "DestPayload", beat.destPayload.data(),
+                 beat.destPayload.size());
+    beat.debugId = unserializeDebugId(cp, prefix + "Debug");
+    paramIn(cp, prefix + "Attempt", beat.attempt);
+    beat.dir = static_cast<TcpDirection>(dir);
+    return beat;
 }
 
 } // namespace
@@ -708,18 +995,41 @@ TcpEngine::commitTick()
 DrainState
 TcpEngine::drain()
 {
-    return (pendingCommit.active || active.has_value()) ?
-        DrainState::Draining : DrainState::Drained;
+    if (pendingCommit.active) {
+        return DrainState::Draining;
+    }
+    if (active && active->visibility.destVisiblePending &&
+        !destinationVisible()) {
+        return DrainState::Draining;
+    }
+    return DrainState::Drained;
 }
 
 void
 TcpEngine::serialize(CheckpointOut &cp) const
 {
+    fatal_if(pendingCommit.active,
+             "%s cannot serialize uncommitted TCP stats state\n",
+             engineName.c_str());
+    paramOut(cp, "tcpNextBeatId", nextBeatId);
     const bool hasActive = active.has_value();
     paramOut(cp, "tcpHasActive", hasActive);
-    fatal_if(hasActive,
-             "%s cannot serialize active TCP payload state yet\n",
-             engineName.c_str());
+    if (!hasActive) {
+        return;
+    }
+
+    const uint64_t stage = static_cast<uint64_t>(active->stage);
+    const uint64_t fault_error = static_cast<uint64_t>(active->fault.error);
+    paramOut(cp, "tcpActiveStage", stage);
+    paramOut(cp, "tcpActiveAttemptId", active->attemptId);
+    serializeTcpEntry(cp, "tcpActiveEntry", active->entry);
+    serializeTcpBeat(cp, "tcpActiveBeat", active->beat);
+    paramOut(cp, "tcpActiveFaultError", fault_error);
+    paramOut(cp, "tcpActiveFaultLatched", active->fault.latched);
+    paramOut(cp, "tcpActiveExecDone", active->visibility.execDone);
+    paramOut(cp, "tcpActiveVisDone", active->visibility.visDone);
+    paramOut(cp, "tcpActiveDestVisiblePending",
+             active->visibility.destVisiblePending);
 }
 
 void
@@ -727,9 +1037,52 @@ TcpEngine::unserialize(CheckpointIn &cp)
 {
     bool hasActive = false;
     paramIn(cp, "tcpHasActive", hasActive);
-    fatal_if(hasActive,
-             "%s restored checkpoint contains unsupported active TCP\n",
+    uint64_t restored_next_beat_id = 1;
+    optParamIn(cp, "tcpNextBeatId", restored_next_beat_id, false);
+    nextBeatId = restored_next_beat_id;
+    active.reset();
+    pendingCommit = PendingCommit{};
+    if (!hasActive) {
+        return;
+    }
+
+    WorkItem work;
+    uint64_t stage = 0;
+    uint64_t fault_error = 0;
+    paramIn(cp, "tcpActiveStage", stage);
+    paramIn(cp, "tcpActiveAttemptId", work.attemptId);
+    work.entry = unserializeTcpEntry(cp, "tcpActiveEntry");
+    work.beat = unserializeTcpBeat(cp, "tcpActiveBeat");
+    paramIn(cp, "tcpActiveFaultError", fault_error);
+    paramIn(cp, "tcpActiveFaultLatched", work.fault.latched);
+    paramIn(cp, "tcpActiveExecDone", work.visibility.execDone);
+    paramIn(cp, "tcpActiveVisDone", work.visibility.visDone);
+    paramIn(cp, "tcpActiveDestVisiblePending",
+            work.visibility.destVisiblePending);
+
+    fatal_if(stage == static_cast<uint64_t>(Stage::Idle) ||
+             stage > static_cast<uint64_t>(Stage::Terminal),
+             "%s restored checkpoint contains invalid active TCP stage %llu\n",
+             engineName.c_str(), static_cast<unsigned long long>(stage));
+    work.stage = static_cast<Stage>(stage);
+    work.fault.error = static_cast<LpuErrorCode>(fault_error);
+    work.entry.header.sourceModule = "TcpEngineCheckpoint";
+    work.entry.header.destModule = "TcpEngine";
+    work.entry.header.lifetime = PayloadLifetime::UntilTerminal;
+    work.entry.header.ownership = PayloadOwnership::CopiedBytes;
+    work.entry.header.copyMovePolicy = "restore-tcp-payload";
+
+    fatal_if(!validEntry(work.entry),
+             "%s restored checkpoint contains invalid active TCP entry\n",
              engineName.c_str());
+    fatal_if(work.beat.sourceBytes > work.beat.sourcePayload.size() ||
+             work.beat.destBytes > work.beat.destPayload.size(),
+             "%s restored checkpoint contains oversized active TCP beat\n",
+             engineName.c_str());
+    if (nextBeatId <= work.beat.beatId) {
+        nextBeatId = work.beat.beatId + 1;
+    }
+    active = std::move(work);
 }
 
 } // namespace gem5::lpu

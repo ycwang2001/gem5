@@ -133,6 +133,69 @@ writeTmem(TmemSubsystem &tmem, TAddr taddr, const std::vector<uint8_t> &bytes)
     tmem.commitTick();
 }
 
+void
+commitTaddrControl(TAddrTable &taddr)
+{
+    taddr.evaluate();
+    taddr.commitTick();
+}
+
+TAddr
+allocTcpTaddr(TAddrTable &taddr, Token tok, uint32_t bytes)
+{
+    TAddrAllocReq req;
+    req.header = header(tok);
+    req.header.destModule = "TAddrTable";
+    req.requestWord = 0;
+    while ((32U << (req.requestWord & 0xf)) < bytes) {
+        ++req.requestWord;
+    }
+    req.allocClass = TAddrClass::Data;
+    auto resp = taddr.tryAllocAtRobHead(req);
+    EXPECT_EQ(resp.status, LpuStatus::Accept);
+    EXPECT_TRUE(resp.taddr.validBits());
+    commitTaddrControl(taddr);
+    return resp.taddr;
+}
+
+TcpQueueEntry
+makeTcpEntry(Token tok, TAddr addr, TcpDirection dir, uint32_t saddr,
+             uint16_t elem_count)
+{
+    TcpQueueEntry entry;
+    entry.header = header(tok);
+    entry.token = tok;
+    entry.descriptorId = 0x2000;
+    entry.desc.dir = dir;
+    entry.desc.saddr = saddr;
+    entry.desc.taddr = addr;
+    entry.desc.tOffset = 0;
+    entry.desc.elemCount = elem_count;
+    entry.desc.dtype = TcpDType::U8;
+    entry.desc.layoutKind = LayoutKind::Normal;
+    entry.desc.swizzleMode = SwizzleMode::Linear;
+    entry.desc.packetMode = PacketMode::Linear;
+    entry.desc.packetPhaseMode = PacketPhaseMode::None;
+    entry.desc.atomSizeBytes = 1;
+    entry.desc.packMode = TcpPackMode::None;
+    entry.desc.repeatCount = 1;
+    entry.desc.smemLayoutRow = smemLinearLayoutRow();
+    entry.desc.tmemLayoutRow = tmemLinearLayoutRow();
+    return entry;
+}
+
+bool
+sawCompletion(const std::vector<CompletionUpdateReq> &updates,
+              CompletionUpdateKind kind, LpuErrorCode error)
+{
+    for (const auto &update : updates) {
+        if (update.kind == kind && update.errcode == error) {
+            return true;
+        }
+    }
+    return false;
+}
+
 class TcpEngineTest : public testing::Test
 {
   protected:
@@ -165,52 +228,20 @@ class TcpEngineTest : public testing::Test
     void
     commitControlModules()
     {
-        taddr.evaluate();
-        taddr.commitTick();
+        commitTaddrControl(taddr);
     }
 
     TAddr
     allocTaddr(Token tok, uint32_t bytes)
     {
-        TAddrAllocReq req;
-        req.header = header(tok);
-        req.header.destModule = "TAddrTable";
-        req.requestWord = 0;
-        while ((32U << (req.requestWord & 0xf)) < bytes) {
-            ++req.requestWord;
-        }
-        req.allocClass = TAddrClass::Data;
-        auto resp = taddr.tryAllocAtRobHead(req);
-        EXPECT_EQ(resp.status, LpuStatus::Accept);
-        EXPECT_TRUE(resp.taddr.validBits());
-        commitControlModules();
-        return resp.taddr;
+        return allocTcpTaddr(taddr, tok, bytes);
     }
 
     TcpQueueEntry
     makeEntry(Token tok, TAddr addr, TcpDirection dir, uint32_t saddr,
               uint16_t elem_count)
     {
-        TcpQueueEntry entry;
-        entry.header = header(tok);
-        entry.token = tok;
-        entry.descriptorId = 0x2000;
-        entry.desc.dir = dir;
-        entry.desc.saddr = saddr;
-        entry.desc.taddr = addr;
-        entry.desc.tOffset = 0;
-        entry.desc.elemCount = elem_count;
-        entry.desc.dtype = TcpDType::U8;
-        entry.desc.layoutKind = LayoutKind::Normal;
-        entry.desc.swizzleMode = SwizzleMode::Linear;
-        entry.desc.packetMode = PacketMode::Linear;
-        entry.desc.packetPhaseMode = PacketPhaseMode::None;
-        entry.desc.atomSizeBytes = 1;
-        entry.desc.packMode = TcpPackMode::None;
-        entry.desc.repeatCount = 1;
-        entry.desc.smemLayoutRow = smemLinearLayoutRow();
-        entry.desc.tmemLayoutRow = tmemLinearLayoutRow();
-        return entry;
+        return makeTcpEntry(tok, addr, dir, saddr, elem_count);
     }
 
     void
@@ -229,12 +260,7 @@ class TcpEngineTest : public testing::Test
     bool
     sawCompletion(CompletionUpdateKind kind, LpuErrorCode error) const
     {
-        for (const auto &update : completionUpdates) {
-            if (update.kind == kind && update.errcode == error) {
-                return true;
-            }
-        }
-        return false;
+        return gem5::lpu::sawCompletion(completionUpdates, kind, error);
     }
 };
 
@@ -528,6 +554,117 @@ TEST_F(TcpEngineSerializationTest, CheckpointRestoresIdleEngine)
     EXPECT_FALSE(restored.hasSerializableLiveState());
     EXPECT_EQ(restored.drain(), DrainState::Drained);
     EXPECT_TRUE(restored_updates.empty());
+}
+
+TEST_F(TcpEngineSerializationTest, CheckpointRestoresDestReplayPayload)
+{
+    statistics::Group stats_root{nullptr};
+    LpuStatsRoot shared_stats{&stats_root};
+    SmemSubsystem smem{
+        "tcp_active_checkpoint_source.smem", 0x40000000, 256 * 1024,
+        &stats_root};
+    TAddrTable taddr{
+        "tcp_active_checkpoint_source.taddr", TmemSize, &stats_root};
+    TmemSubsystem tmem{
+        "tcp_active_checkpoint_source.tmem", TmemSize, &taddr,
+        &stats_root};
+    std::vector<CompletionUpdateReq> updates;
+    TcpEngine engine{
+        "tcp_active_checkpoint_source.engine", smem, tmem,
+        [&updates](const CompletionUpdateReq &req) {
+            updates.push_back(req);
+            CompletionUpdateResp resp;
+            resp.status = LpuStatus::Accept;
+            resp.header.status = LpuStatus::Accept;
+            resp.debugId = req.header.debugId;
+            return resp;
+        },
+        &stats_root};
+    smem.setSharedStats(&shared_stats);
+    tmem.setSharedStats(&shared_stats);
+    engine.setSharedStats(&shared_stats);
+
+    const auto tok = token(12);
+    const auto addr = allocTcpTaddr(taddr, tok, 64);
+    ASSERT_TRUE(addr.validBits());
+    const std::vector<uint8_t> pattern{0x91, 0x92, 0x93, 0x94};
+    writeSmem(smem, 64, pattern);
+    auto entry = makeTcpEntry(tok, addr, TcpDirection::SmemToTmem, 64, 4);
+    ASSERT_EQ(engine.tryAccept(entry), LpuStatus::Accept);
+
+    TmemAccessReq blocker;
+    blocker.header = header(tok);
+    blocker.op = TmemOp::Read;
+    blocker.accessKind = TmemAccessKind::TcpRead;
+    blocker.taddr = addr;
+    blocker.bytes = 4;
+    blocker.layoutRow = tmemLinearLayoutRow();
+    blocker.clientId = TmemClientId::BackendUnitTest;
+    ASSERT_EQ(tmem.tryAccept(blocker).status, LpuStatus::Accept);
+
+    engine.evaluate();
+    ASSERT_TRUE(engine.busy());
+    ASSERT_EQ(engine.destQueueDepth(), 1);
+    engine.commitTick();
+    ASSERT_EQ(engine.drain(), DrainState::Drained);
+
+    {
+        std::ofstream cp(getCptPath());
+        Serializable::ScopedCheckpointSection scs(cp, "TcpEngine");
+        engine.serialize(cp);
+    }
+
+    statistics::Group restored_stats{nullptr};
+    LpuStatsRoot restored_shared_stats{&restored_stats};
+    SmemSubsystem restored_smem{
+        "tcp_active_checkpoint_restored.smem", 0x40000000, 256 * 1024,
+        &restored_stats};
+    TAddrTable restored_taddr{
+        "tcp_active_checkpoint_restored.taddr", TmemSize, &restored_stats};
+    TmemSubsystem restored_tmem{
+        "tcp_active_checkpoint_restored.tmem", TmemSize, &restored_taddr,
+        &restored_stats};
+    std::vector<CompletionUpdateReq> restored_updates;
+    TcpEngine restored{
+        "tcp_active_checkpoint_restored.engine", restored_smem, restored_tmem,
+        [&restored_updates](const CompletionUpdateReq &req) {
+            restored_updates.push_back(req);
+            CompletionUpdateResp resp;
+            resp.status = LpuStatus::Accept;
+            resp.header.status = LpuStatus::Accept;
+            resp.debugId = req.header.debugId;
+            return resp;
+        },
+        &restored_stats};
+    restored_smem.setSharedStats(&restored_shared_stats);
+    restored_tmem.setSharedStats(&restored_shared_stats);
+    restored.setSharedStats(&restored_shared_stats);
+    const auto restored_addr = allocTcpTaddr(restored_taddr, tok, 64);
+    ASSERT_EQ(restored_addr.bits, addr.bits);
+
+    {
+        CheckpointIn cp(getDirName());
+        Serializable::ScopedCheckpointSection scs(cp, "TcpEngine");
+        restored.unserialize(cp);
+    }
+
+    ASSERT_TRUE(restored.busy());
+    ASSERT_EQ(restored.destQueueDepth(), 1);
+    ASSERT_EQ(restored.drain(), DrainState::Drained);
+    for (unsigned i = 0; i < 8; ++i) {
+        restored_smem.evaluate();
+        restored_smem.commitTick();
+        restored_tmem.evaluate();
+        restored_tmem.commitTick();
+        restored.evaluate();
+        restored.commitTick();
+    }
+
+    EXPECT_EQ(readTmem(restored_tmem, restored_addr, 0, 4), pattern);
+    EXPECT_TRUE(sawCompletion(restored_updates, CompletionUpdateKind::ExecDone,
+                              LpuErrorCode::None));
+    EXPECT_TRUE(sawCompletion(restored_updates, CompletionUpdateKind::VisDoneOk,
+                              LpuErrorCode::None));
 }
 
 } // namespace gem5::lpu
