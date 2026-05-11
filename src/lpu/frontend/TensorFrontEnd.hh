@@ -16,6 +16,7 @@ namespace gem5::lpu
 
 class SmemSubsystem;
 class TensorScheduler;
+struct LpuStatsRoot;
 
 struct TensorFrontEndTcpReq
 {
@@ -68,6 +69,7 @@ class TensorFrontEnd
         const TensorFrontEndFenceReq &req);
     TensorFrontEndAcceptResp finalizePublishedTcp(
         const TensorFrontEndTcpReq &req, Token published_token);
+    void setSharedStats(LpuStatsRoot *stats_root);
     uint64_t lastAcceptedDescriptorDigest() const;
     bool hasSerializableState() const;
     void serialize(CheckpointOut &cp) const;
@@ -161,6 +163,7 @@ class TensorFrontEnd
     CompletionTable &completionTable;
     TensorScheduler &scheduler;
     SmemSubsystem &smem;
+    LpuStatsRoot *sharedStats = nullptr;
     DescriptorBuffer descriptorBuffer;
     std::unordered_map<ContextID, uint64_t> descriptorEpochs;
     std::deque<uint16_t> freeTcpQueueSlots;

@@ -79,6 +79,12 @@ TensorFrontEnd::TensorFrontEnd(
     }
 }
 
+void
+TensorFrontEnd::setSharedStats(LpuStatsRoot *stats_root)
+{
+    sharedStats = stats_root;
+}
+
 TcpQueueEntry
 TensorFrontEnd::makeTcpQueueEntry(
     const TensorFrontEndTcpReq &req,
@@ -177,7 +183,14 @@ TensorFrontEnd::enqueueTcpSchedulerReservation(
     commit_req.uop = makeTcpUop(req, bundle);
     commit_req.debugId = bundle.tcpQueue.debugId;
     const auto commit_resp = scheduler.commitAccept(commit_req);
-    return commit_resp.status == LpuStatus::Accept;
+    if (commit_resp.status != LpuStatus::Accept) {
+        return false;
+    }
+    if (sharedStats != nullptr) {
+        sharedStats->recordUopAccept(
+            commit_req.uop, static_cast<uint32_t>(pendingTcpPublishes.size()));
+    }
+    return true;
 }
 
 bool
@@ -494,6 +507,9 @@ TensorFrontEnd::makeTcpDescriptorSnapshot(
     if (descriptorBuffer.lookup(
             req.o3.contextId, desc_ptr, epoch, XtmOpcode::Tcp, snapshot)) {
         ++descriptorBufferHits;
+        if (sharedStats != nullptr) {
+            sharedStats->recordDescriptorSnapshot(snapshot, 0, true);
+        }
         return LpuStatus::Accept;
     }
 
@@ -521,6 +537,9 @@ TensorFrontEnd::makeTcpDescriptorSnapshot(
     snapshot.digest = descriptorDigest(snapshot.bytes);
     snapshot.debugId = req.header.debugId;
     snapshot.debugId.descriptorId = desc_ptr;
+    if (sharedStats != nullptr) {
+        sharedStats->recordDescriptorSnapshot(snapshot);
+    }
     return LpuStatus::Accept;
 }
 

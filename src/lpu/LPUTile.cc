@@ -122,6 +122,7 @@ LPUTile::LPUTile(const Params &p)
 {
     validateParams(p);
     stats.setTraceSink(traceSink.get());
+    tensorFrontEnd->setSharedStats(&stats);
     completionTable->setSharedStats(&stats);
     smemSubsystem->setSharedStats(&stats);
     tmemSubsystem->setSharedStats(&stats);

@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <string>
 
+#include "lpu/frontend/DescriptorBuffer.hh"
+#include "lpu/sched/TensorScheduler.hh"
+
 namespace gem5::lpu
 {
 
@@ -112,6 +115,21 @@ traceErrorForStatus(LpuStatus status)
 {
     return status == LpuStatus::Reject ?
         LpuErrorCode::InvalidDescriptor : LpuErrorCode::None;
+}
+
+uint64_t
+uopPayloadDigest(const NormalizedTensorUop &uop)
+{
+    if (std::holds_alternative<TcpQueueEntry>(uop.payload)) {
+        return std::get<TcpQueueEntry>(uop.payload).descriptorDigest;
+    }
+    if (std::holds_alternative<DmaQueueEntry>(uop.payload)) {
+        return std::get<DmaQueueEntry>(uop.payload).descriptorDigest;
+    }
+    if (std::holds_alternative<MmaQueueEntry>(uop.payload)) {
+        return std::get<MmaQueueEntry>(uop.payload).descriptorDigest;
+    }
+    return uop.descriptorId;
 }
 
 const char *
@@ -571,6 +589,35 @@ LpuStatsRoot::recordTmemGroupDirectionBytes(
 }
 
 void
+LpuStatsRoot::recordDescriptorSnapshot(
+    const DescriptorSnapshot &snapshot, Tick cycle, bool cache_hit)
+{
+    if (!snapshot.valid) {
+        return;
+    }
+
+    DebugId debug_id = snapshot.debugId;
+    debug_id.descriptorId = snapshot.descPtr;
+    emitModuleTrace(
+        "TensorFrontEnd", "descriptor_snapshot",
+        cache_hit ? "descriptor-buffer-hit-trace" :
+        "descriptor-buffer-fill-trace",
+        debug_id, cycle, LpuStatus::Accept, LpuErrorCode::None,
+        snapshot.bytes.size(), 0, 0, snapshot.digest);
+}
+
+void
+LpuStatsRoot::recordUopAccept(
+    const NormalizedTensorUop &uop, uint32_t queue_depth, Tick cycle)
+{
+    emitModuleTrace(
+        "TensorFrontEnd", "uop_accept", "tensor-uop-accept-trace",
+        uop.debugId, cycle, LpuStatus::Accept, LpuErrorCode::None, 0, 0,
+        static_cast<uint16_t>(uop.uopClass), uopPayloadDigest(uop),
+        queue_depth);
+}
+
+void
 LpuStatsRoot::recordRegGroupStall(uint16_t reason, bool count_o3)
 {
     if (reason < defaultReasonBins) {
@@ -769,7 +816,8 @@ void
 LpuStatsRoot::emitModuleTrace(
     const char *module, const char *event, const char *policy,
     DebugId debug_id, Tick cycle, LpuStatus status, LpuErrorCode error,
-    uint64_t payload_bytes, uint16_t retry_reason, uint16_t stall_reason)
+    uint64_t payload_bytes, uint16_t retry_reason, uint16_t stall_reason,
+    uint64_t payload_digest, uint32_t queue_depth)
 {
     if (traceSink == nullptr || debug_id.tid == InvalidThreadID) {
         return;
@@ -798,8 +846,10 @@ LpuStatsRoot::emitModuleTrace(
     record.event.status = status;
     record.event.error = error;
     record.event.payloadBytes = payload_bytes;
+    record.event.payloadDigest = payload_digest;
     record.event.retryReason = retry_reason;
     record.event.stallReason = stall_reason;
+    record.event.queueDepth = queue_depth;
     const auto resp = traceSink->emitTrace(record);
     recordTraceResult(resp);
 }

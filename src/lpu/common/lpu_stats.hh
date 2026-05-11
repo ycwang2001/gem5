@@ -12,6 +12,9 @@
 namespace gem5::lpu
 {
 
+struct DescriptorSnapshot;
+struct NormalizedTensorUop;
+
 enum class LpuO3CommitStallReason : uint16_t
 {
     None,
@@ -220,6 +223,12 @@ struct LpuStatsRoot
         Tick cycle = 0);
     void recordTmemGroupDirectionBytes(
         uint8_t decoded_group, LpuEngineDirection direction, uint64_t bytes);
+    void recordDescriptorSnapshot(
+        const DescriptorSnapshot &snapshot, Tick cycle = 0,
+        bool cache_hit = false);
+    void recordUopAccept(
+        const NormalizedTensorUop &uop, uint32_t queue_depth,
+        Tick cycle = 0);
     void recordRegGroupStall(uint16_t reason, bool count_o3 = true);
     void recordRegGroupStall(
         uint16_t reason, DebugId debug_id, bool count_o3 = true,
@@ -267,7 +276,8 @@ struct LpuStatsRoot
         const char *module, const char *event, const char *policy,
         DebugId debug_id, Tick cycle, LpuStatus status, LpuErrorCode error,
         uint64_t payload_bytes = 0, uint16_t retry_reason = 0,
-        uint16_t stall_reason = 0);
+        uint16_t stall_reason = 0, uint64_t payload_digest = 0,
+        uint32_t queue_depth = 0);
     bool recordM64ActiveStartSample(
         Tick cycle, LpuM64SlipReason slip, Tick &interval);
 

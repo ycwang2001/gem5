@@ -6,6 +6,7 @@
 #include "base/gtest/cur_tick_fake.hh"
 #include "base/statistics.hh"
 #include "lpu/frontend/TensorFrontEnd.hh"
+#include "lpu/common/lpu_trace.hh"
 #include "lpu/mem/SmemSubsystem.hh"
 #include "lpu/sched/TensorScheduler.hh"
 #include "sim/root.hh"
@@ -140,6 +141,45 @@ TEST(TensorFrontEndTest, TcpAcceptPublishesSchedulerGrant)
     EXPECT_EQ(entry.desc.taddr.bits, taddr.bits);
     EXPECT_EQ(entry.desc.elemCount, 8);
     EXPECT_EQ(entry.desc.dtype, TcpDType::U8);
+}
+
+TEST(TensorFrontEndTest, TcpAcceptEmitsDescriptorAndUopTrace)
+{
+    statistics::Group statsRoot{nullptr};
+    LpuStatsRoot sharedStats{&statsRoot};
+    LpuTraceSink traceSink{
+        makeLpuTraceConfig(true, "jsonl", true, false, 8)};
+    sharedStats.setTraceSink(&traceSink);
+    CompletionTable completion{"tfe_trace.completion", 64, &statsRoot};
+    TensorScheduler scheduler{"tfe_trace.sched", 4, 4, 4, 4, &statsRoot};
+    SmemSubsystem smem{"tfe_trace.smem", SmemBase, 256 * 1024, &statsRoot};
+    TensorFrontEnd tfe{"tfe_trace.tfe", completion, scheduler, smem, 4};
+    completion.setSharedStats(&sharedStats);
+    tfe.setSharedStats(&sharedStats);
+
+    TAddrBits taddr_bits;
+    taddr_bits.slot = 1;
+    taddr_bits.epoch = 1;
+    taddr_bits.classTag = TAddrClass::Data;
+    taddr_bits.kind = 1;
+    const TAddr taddr = encodeTAddr(taddr_bits);
+    writeSmem(smem, DescriptorAddr - SmemBase, tcpDescriptor(0x200, taddr, 8));
+    smem.setSharedStats(&sharedStats);
+
+    TensorFrontEndTcpReq req;
+    req.header = header();
+    req.robKey = RobKey{0, 0x88};
+    req.engine = CompletionEngine::Tcp;
+    req.o3.descriptorWord = DescriptorAddr;
+    req.o3.contextId = 1;
+
+    auto accept = tfe.acceptTcp(req);
+    ASSERT_EQ(accept.status, LpuStatus::Accept);
+
+    EXPECT_EQ(traceSink.emitted(), 3);
+    EXPECT_EQ(traceSink.dropped(), 0);
+    EXPECT_EQ(sharedStats.trace.recordsEmitted.value(), 3);
+    EXPECT_EQ(sharedStats.trace.recordsDropped.value(), 0);
 }
 
 TEST(TensorFrontEndTest, UnsupportedTcpTupleRejectsBeforeToken)
