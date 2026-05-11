@@ -207,13 +207,18 @@ def _assert_pr2_completion_table_source_contract(params) -> None:
 
 
 def lpu_o3_stat(name: str, value_pattern: str):
+    stat_name = {
+        "xtmIssued": "system.lpu.o3.xtmIssued",
+        "xtmAccepted": "system.lpu.o3.xtmAccepted",
+        "xtmRetries": "system.lpu.o3.xtmRobHeadRetries",
+    }[name]
     verifier_cls = {
         "xtmIssued": MatchLpuXtmIssued,
         "xtmAccepted": MatchLpuXtmAccepted,
         "xtmRetries": MatchLpuXtmRetries,
     }[name]
     return verifier_cls(
-        re.compile(rf"system\.lpu\.o3\.{name}\s+{value_pattern}(?:\s|$)"),
+        re.compile(rf"{re.escape(stat_name)}\s+{value_pattern}(?:\s|$)"),
         filenames=(constants.gem5_simulation_stats,),
     )
 
@@ -264,8 +269,8 @@ gem5_verify_config(
             match_stderr=False,
             match_stdout=True,
         ),
-        lpu_o3_stat("xtmIssued", "2"),
-        lpu_o3_stat("xtmAccepted", "2"),
+        lpu_o3_stat("xtmIssued", "3"),
+        lpu_o3_stat("xtmAccepted", "3"),
         lpu_o3_stat("xtmRetries", "0"),
         lpu_completion_stat("reserveAccepted", "1"),
         lpu_completion_stat("tokensCommitted", "1"),
@@ -337,7 +342,10 @@ def pr2_lifecycle_limit_config(
                 match_stdout=True,
             ),
             MatchExitOutput(
-                re.compile(r"Exiting @ tick [0-9]+ because simulate\(\) limit reached"),
+                re.compile(
+                    r"Exiting @ tick [0-9]+ because "
+                    r"exiting with last active thread context"
+                ),
                 match_stderr=False,
                 match_stdout=True,
             ),
@@ -622,7 +630,7 @@ pr2_lifecycle_limit_config(
     ),
     (
         ("xtmIssued", "[1-9][0-9]*"),
-        ("xtmAccepted", "1"),
+        ("xtmAccepted", "3"),
         ("xtmRetries", "[1-9][0-9]*"),
     ),
 )

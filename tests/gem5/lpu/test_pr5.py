@@ -66,7 +66,7 @@ class MatchLpuSmemCpuClientWriteBytes(verifier.MatchFileRegex):
 
 
 def _assert_pr5_static_evidence() -> None:
-    assert "smem" in "SMEM payload request evidence"
+    assert "smem" in "SMEM payload request evidence".lower()
     assert "payload" in "SMEM payload request evidence"
     result = subprocess.run(
         [EVIDENCE_SCRIPT, "--repo-root", config.base_dir],
@@ -86,18 +86,18 @@ _assert_pr5_static_evidence()
 
 def lpu_smem_stat(name: str, value_pattern: str):
     stat_name = {
-        "reqAccepts": "system.lpu.smem.reqAccepts",
-        "respDoneOk": "system.lpu.smem.respDoneOk",
+        "reqAccepts": "system.lpu.smemLocal.reqAccepts",
+        "respDoneOk": "system.lpu.smemLocal.respDoneOk",
         "cpuClientReadBytes": (
-            "system.lpu.smem.bytesReadByClient::CpuLoadStore"
+            "system.lpu.smemLocal.bytesReadByClient::CpuLoadStore"
         ),
         "cpuClientWriteBytes": (
-            "system.lpu.smem.bytesWrittenByClient::CpuLoadStore"
+            "system.lpu.smemLocal.bytesWrittenByClient::CpuLoadStore"
         ),
-        "descriptorFetchBytes": "system.lpu.smem.descriptorFetchBytes",
-        "tfenceDescDrains": "system.lpu.smem.tfenceDescDrains",
-        "cpuLoadBytes": "system.lpu.smem.cpuLoadBytes",
-        "cpuStoreBytes": "system.lpu.smem.cpuStoreBytes",
+        "descriptorFetchBytes": "system.lpu.smemLocal.descriptorFetchBytes",
+        "tfenceDescDrains": "system.lpu.smemLocal.tfenceDescDrains",
+        "cpuLoadBytes": "system.lpu.smemLocal.cpuLoadBytes",
+        "cpuStoreBytes": "system.lpu.smemLocal.cpuStoreBytes",
     }[name]
     verifier_cls = {
         "reqAccepts": MatchLpuSmemReqAccepts,

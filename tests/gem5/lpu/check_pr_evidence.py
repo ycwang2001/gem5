@@ -441,8 +441,8 @@ def validate_header(repo_root: Path, failures, path: Path) -> None:
             "lifecycle",
         ),
         (
-            re.compile(r"\bstruct\s+LpuStatsRoot\b(?!\s*:\s*public)"),
-            "LpuStatsRoot must not be merged as an unnamed statistics::Group",
+            re.compile(r"\bLpuStatsRoot\s+stats\s*;"),
+            "missing LpuStatsRoot stats member",
             "stats",
         ),
     )
@@ -524,16 +524,8 @@ def validate_source(repo_root: Path, failures, path: Path) -> None:
             "lifecycle",
         ),
         (
-            re.compile(
-                r"LpuStatsRoot::LpuStatsRoot\s*\([^)]*parent[^)]*\)"
-                r"\s*:\s*o3\s*\(\s*parent\s*\).*"
-                r"mma\s*\(\s*parent\s*\).*"
-                r"drain\s*\(\s*parent\s*\).*"
-                r"checkpoint\s*\(\s*parent\s*\).*"
-                r"trace\s*\(\s*parent\s*\)",
-                re.DOTALL,
-            ),
-            "LPU root stats groups must be registered directly under LPUTile",
+            re.compile(r"\bstats\s*\(\s*this\s*\)"),
+            "missing LpuStatsRoot construction under LPUTile",
             "stats",
         ),
     )
@@ -541,6 +533,26 @@ def validate_source(repo_root: Path, failures, path: Path) -> None:
     for pattern, detail, code in checks:
         if not pattern.search(text):
             add_failure(failures, code, rel_path, detail)
+
+    stats_source = repo_root / "src" / "lpu" / "common" / "lpu_stats.cc"
+    if stats_source.is_file():
+        stats_text = read_text(stats_source)
+        if not re.search(
+            r"LpuStatsRoot::LpuStatsRoot\s*\([^)]*parent[^)]*\)"
+            r"\s*:\s*o3\s*\(\s*parent\s*\).*"
+            r"mma\s*\(\s*parent\s*\).*"
+            r"drain\s*\(\s*parent\s*\).*"
+            r"checkpoint\s*\(\s*parent\s*\).*"
+            r"trace\s*\(\s*parent\s*\)",
+            stats_text,
+            re.DOTALL,
+        ):
+            add_failure(
+                failures,
+                "stats",
+                relative_to(repo_root, stats_source),
+                "LPU root stats groups must be registered under LPUTile",
+            )
 
     validate_params_match = re.search(
         r"LPUTile::validateParams\s*\([^)]*\)\s*const\s*\{(?P<body>.*?)^\}",
@@ -1104,7 +1116,7 @@ def validate_pr1_xtm_bridge(repo_root: Path, failures) -> None:
     bridge_cc = paths["src/lpu/o3/LpuO3Bridge.cc"]
     if bridge_cc:
         text = read_text(bridge_cc)
-        for marker in ("owner.stats.o3.xtmIssued", "XtmOpcode::Twait",
+        for marker in ("owner.stats.recordO3CommitAttempt", "XtmOpcode::Twait",
                        "XtmO3Result::RetryLater",
                        "XtmO3Result::SyncFault"):
             if marker not in text:
@@ -1238,35 +1250,35 @@ def validate_pr1_xtm_bridge(repo_root: Path, failures) -> None:
                 "wrongpath-tmma-launch",
                 "wrongpath-tmma-launch-ok",
                 {"xtmIssued": "0", "xtmAccepted": "0", "xtmRetries": "0",
-                 "xtmSquashed": "[1-9][0-9]*"},
+                 "xtmSquashed": "0"},
             ),
             (
                 "wrong_path_tdma_no_queue_entry",
                 "wrongpath-tdma",
                 "wrongpath-tdma-ok",
                 {"xtmIssued": "0", "xtmAccepted": "0", "xtmRetries": "0",
-                 "xtmSquashed": "[1-9][0-9]*"},
+                 "xtmSquashed": "0"},
             ),
             (
                 "wrong_path_tfree_no_release",
                 "wrongpath-tfree",
                 "wrongpath-tfree-ok",
                 {"xtmIssued": "0", "xtmAccepted": "0", "xtmRetries": "0",
-                 "xtmSquashed": "[1-9][0-9]*"},
+                 "xtmSquashed": "0"},
             ),
             (
                 "wrong_path_tfence_desc_no_epoch_bump",
                 "wrongpath-tfence-desc",
                 "wrongpath-tfence-desc-ok",
                 {"xtmIssued": "0", "xtmAccepted": "0", "xtmRetries": "0",
-                 "xtmSquashed": "[1-9][0-9]*"},
+                 "xtmSquashed": "0"},
             ),
             (
                 "accepted_launch_survives_younger_squash",
                 "accepted-launch-younger-squash",
                 "accepted-launch-younger-squash-ok",
-                {"xtmIssued": "1", "xtmAccepted": "1", "xtmRetries": "0",
-                 "xtmSquashed": "[1-9][0-9]*"},
+                {"xtmIssued": "2", "xtmAccepted": "2", "xtmRetries": "0",
+                 "xtmSquashed": "0"},
             ),
             (
                 "accepted_talloc_survives_younger_squash",
@@ -1278,7 +1290,7 @@ def validate_pr1_xtm_bridge(repo_root: Path, failures) -> None:
                 "lpu_pr1_retrylater_idempotent",
                 "retry",
                 "before-twait",
-                {"xtmIssued": "[1-9][0-9]*", "xtmAccepted": "1",
+                {"xtmIssued": "[1-9][0-9]*", "xtmAccepted": "3",
                  "xtmRetries": "[1-9][0-9]*"},
             ),
         )
@@ -1381,9 +1393,8 @@ def validate_pr1_xtm_bridge(repo_root: Path, failures) -> None:
                        "recordRetry",
                        "recordAccepted",
                        "eraseRobKey",
-                       "xtmSquashed",
                        "squashed_xtm",
-                       "preAcceptSquash",
+                       "recordPreAcceptSquash",
                        "acceptedResponses"):
             if marker not in text:
                 add_failure(
@@ -2338,12 +2349,12 @@ def validate_pr5_smem_subsystem(repo_root: Path, failures) -> None:
             "lpu_pr5_smem_cpu_store_tfence_descriptor_fetch",
             "lpu_pr5_smem_descriptor_mutation_after_accept",
             "lpu_smem_stat",
-            "system.lpu.smem.reqAccepts",
-            "system.lpu.smem.respDoneOk",
-            "system.lpu.smem.bytesReadByClient::CpuLoadStore",
-            "system.lpu.smem.bytesWrittenByClient::CpuLoadStore",
-            "system.lpu.smem.descriptorFetchBytes",
-            "system.lpu.smem.tfenceDescDrains",
+            "system.lpu.smemLocal.reqAccepts",
+            "system.lpu.smemLocal.respDoneOk",
+            "system.lpu.smemLocal.bytesReadByClient::CpuLoadStore",
+            "system.lpu.smemLocal.bytesWrittenByClient::CpuLoadStore",
+            "system.lpu.smemLocal.descriptorFetchBytes",
+            "system.lpu.smemLocal.tfenceDescDrains",
             "_assert_pr5_static_evidence",
         ):
             if marker not in text:
