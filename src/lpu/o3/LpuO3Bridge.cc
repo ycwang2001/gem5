@@ -1293,8 +1293,10 @@ LpuO3Bridge::recordAttempt(const XtmO3Command &cmd)
     auto [it, inserted] = attempts.emplace(key, XtmAttemptRecord{});
 
     if (inserted) {
+        it->second.command = cmd;
         it->second.opcode = cmd.opcode;
         it->second.firstTick = curTick();
+        it->second.hasCommand = true;
     }
 
     it->second.attempts++;
@@ -1486,9 +1488,10 @@ LpuO3Bridge::squashYoungerThan(
 
     for (auto it = attempts.begin(); it != attempts.end();) {
         const auto key = it->first;
+        auto &record = it->second;
 
         if (key.tid == tid && key.seqNum > seq_num) {
-            const bool accepted = it->second.accepted ||
+            const bool accepted = record.accepted ||
                 acceptedResponses.find(key) != acceptedResponses.end();
 
             if (accepted) {
@@ -1498,7 +1501,11 @@ LpuO3Bridge::squashYoungerThan(
                         key.tid, key.seqNum);
                 acceptedResponses.erase(key);
             } else {
-                owner.stats.recordPreAcceptSquash();
+                if (record.hasCommand) {
+                    owner.stats.recordPreAcceptSquash(record.command);
+                } else {
+                    owner.stats.recordPreAcceptSquash();
+                }
                 DPRINTF(LpuO3,
                         "XTM pre-accept squash drops attempt "
                         "[tid:%u] [sn:%llu]\n",

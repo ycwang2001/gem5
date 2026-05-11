@@ -199,6 +199,7 @@ struct LpuStatsRoot
     void recordO3Accept(const XtmO3Command &cmd, Token token = {});
     void recordSyncReject(const XtmO3Command &cmd);
     void recordPreAcceptSquash(uint64_t count = 1);
+    void recordPreAcceptSquash(const XtmO3Command &cmd);
     void recordTokenLifecycle(
         Token token, LpuTokenTransition transition, Tick latency = 0,
         DebugId debug_id = {}, Tick cycle = 0,

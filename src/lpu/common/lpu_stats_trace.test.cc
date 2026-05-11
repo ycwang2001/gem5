@@ -135,17 +135,20 @@ TEST(LpuStatsRootTest, O3EventsEmitTrace)
         cmd, XtmCommitStallReason::CompletionSlotUnavailable);
     stats.recordO3Accept(cmd, token);
     stats.recordSyncReject(cmd);
+    stats.recordPreAcceptSquash(cmd);
 
     EXPECT_EQ(stats.o3.xtmIssued.value(), 1);
     EXPECT_EQ(stats.o3.xtmRobHeadRetries.value(), 1);
     EXPECT_EQ(stats.o3.xtmAccepted.value(), 1);
     EXPECT_EQ(stats.o3.tokenAllocAtAccept.value(), 1);
+    EXPECT_EQ(stats.o3.xtmSquashedBeforeAccept.value(), 1);
+    EXPECT_EQ(stats.o3.squashedPreAcceptXtm.value(), 1);
     EXPECT_EQ(stats.o3.syncRejectByOpcode[
                   static_cast<unsigned>(XtmOpcode::Tcp)].value(),
               1);
-    EXPECT_EQ(trace_sink.emitted(), 4);
+    EXPECT_EQ(trace_sink.emitted(), 5);
     EXPECT_EQ(trace_sink.dropped(), 0);
-    EXPECT_EQ(stats.trace.recordsEmitted.value(), 4);
+    EXPECT_EQ(stats.trace.recordsEmitted.value(), 5);
     EXPECT_EQ(stats.trace.recordsDropped.value(), 0);
 }
 

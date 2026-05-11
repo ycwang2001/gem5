@@ -362,6 +362,15 @@ LpuStatsRoot::recordPreAcceptSquash(uint64_t count)
 }
 
 void
+LpuStatsRoot::recordPreAcceptSquash(const XtmO3Command &cmd)
+{
+    recordPreAcceptSquash();
+    emitO3Trace(
+        cmd, "o3_pre_accept_squash", LpuStatus::Reject,
+        LpuErrorCode::None, Token{}, 0, 0);
+}
+
+void
 LpuStatsRoot::recordTokenLifecycle(
     Token token_bits, LpuTokenTransition transition, Tick latency,
     DebugId debug_id, Tick cycle, LpuErrorCode error)

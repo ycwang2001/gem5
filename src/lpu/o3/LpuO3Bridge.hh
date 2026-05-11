@@ -69,6 +69,7 @@ class LpuO3Bridge
   private:
     struct XtmAttemptRecord
     {
+        XtmO3Command command;
         XtmOpcode opcode = XtmOpcode::Tdma;
         uint64_t attempts = 0;
         XtmCommitStallReason firstReason = XtmCommitStallReason::None;
@@ -76,6 +77,7 @@ class LpuO3Bridge
         Tick firstTick = 0;
         Tick lastTick = 0;
         bool accepted = false;
+        bool hasCommand = false;
     };
 
     using AttemptTable = std::unordered_map<
