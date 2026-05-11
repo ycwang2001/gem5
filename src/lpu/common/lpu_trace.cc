@@ -153,6 +153,15 @@ LpuTraceSink::hasQueuedRecords() const
     return !queue.empty();
 }
 
+const LpuTraceRecord &
+LpuTraceSink::queuedRecord(std::size_t index) const
+{
+    fatal_if(index >= queue.size(),
+             "LPU trace queued record index %zu out of range %zu\n",
+             index, queue.size());
+    return queue[index];
+}
+
 void
 LpuTraceSink::serialize(CheckpointOut &cp) const
 {

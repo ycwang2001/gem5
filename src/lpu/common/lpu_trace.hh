@@ -87,6 +87,8 @@ class LpuTraceSink : public Serializable
     uint64_t dropped() const { return droppedRecords; }
     uint64_t csvDropCount() const { return csvDropped; }
     uint64_t jsonDropCount() const { return jsonDropped; }
+    std::size_t queuedRecords() const { return queue.size(); }
+    const LpuTraceRecord &queuedRecord(std::size_t index) const;
 
     void serialize(CheckpointOut &cp) const override;
     void unserialize(CheckpointIn &cp) override;

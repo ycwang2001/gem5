@@ -35,14 +35,34 @@ traceRecord()
     record.event.module = "LpuStatsTraceTest";
     record.event.event = "token_allocated";
     record.event.cycle = 10;
+    record.event.tid = 0;
+    record.event.seqNum = 42;
     record.event.debugId.tid = 0;
     record.event.debugId.seqNum = 42;
+    record.event.header.sourceModule = "LpuStatsTraceTest";
+    record.event.header.destModule = "LpuTraceSink";
+    record.event.header.tid = record.event.debugId.tid;
+    record.event.header.seqNum = record.event.debugId.seqNum;
+    record.event.header.debugId = record.event.debugId;
     record.event.status = LpuStatus::Accept;
     record.event.payloadBytes = 16;
     record.event.payloadDigest = 0x1234;
     record.payloadPreviewBytes = 4;
     record.payloadPreview[0] = 0xaa;
     return record;
+}
+
+void
+expectTraceEvent(const LpuTraceRecord &record, const char *event)
+{
+    ASSERT_NE(record.event.module, nullptr);
+    ASSERT_NE(record.event.event, nullptr);
+    EXPECT_STREQ(record.event.event, event);
+    EXPECT_NE(record.event.debugId.tid, InvalidThreadID);
+    EXPECT_EQ(record.event.tid, record.event.debugId.tid);
+    EXPECT_EQ(record.event.seqNum, record.event.debugId.seqNum);
+    EXPECT_NE(record.event.header.sourceModule, nullptr);
+    EXPECT_NE(record.event.header.destModule, nullptr);
 }
 
 } // namespace
@@ -150,6 +170,12 @@ TEST(LpuStatsRootTest, O3EventsEmitTrace)
               1);
     EXPECT_EQ(trace_sink.emitted(), 5);
     EXPECT_EQ(trace_sink.dropped(), 0);
+    ASSERT_EQ(trace_sink.queuedRecords(), 5);
+    expectTraceEvent(trace_sink.queuedRecord(0), "o3_commit_attempt");
+    expectTraceEvent(trace_sink.queuedRecord(1), "o3_retry");
+    expectTraceEvent(trace_sink.queuedRecord(2), "o3_accept");
+    expectTraceEvent(trace_sink.queuedRecord(3), "o3_sync_fault");
+    expectTraceEvent(trace_sink.queuedRecord(4), "o3_pre_accept_squash");
     EXPECT_EQ(stats.trace.recordsEmitted.value(), 5);
     EXPECT_EQ(stats.trace.recordsDropped.value(), 0);
 }
@@ -174,6 +200,9 @@ TEST(LpuStatsRootTest, TokenLifecycleEmitsTrace)
     EXPECT_EQ(stats.token.allocated.value(), 1);
     EXPECT_EQ(trace_sink.emitted(), 1);
     EXPECT_EQ(trace_sink.dropped(), 0);
+    ASSERT_EQ(trace_sink.queuedRecords(), 1);
+    expectTraceEvent(trace_sink.queuedRecord(0), "token_allocated");
+    EXPECT_EQ(trace_sink.queuedRecord(0).event.token.bits, token.bits);
     EXPECT_EQ(stats.trace.recordsEmitted.value(), 1);
     EXPECT_EQ(stats.trace.recordsDropped.value(), 0);
 }
@@ -202,6 +231,11 @@ TEST(LpuStatsRootTest, AsyncFaultEmitsTrace)
     EXPECT_EQ(stats.o3.asyncFaultsNoSquash.value(), 1);
     EXPECT_EQ(trace_sink.emitted(), 1);
     EXPECT_EQ(trace_sink.dropped(), 0);
+    ASSERT_EQ(trace_sink.queuedRecords(), 1);
+    expectTraceEvent(trace_sink.queuedRecord(0), "async_fault");
+    EXPECT_EQ(trace_sink.queuedRecord(0).event.token.bits, token.bits);
+    EXPECT_EQ(trace_sink.queuedRecord(0).event.error,
+              LpuErrorCode::AsyncRuntimeFault);
     EXPECT_EQ(stats.trace.recordsEmitted.value(), 1);
     EXPECT_EQ(stats.trace.recordsDropped.value(), 0);
 }
@@ -253,8 +287,66 @@ TEST(LpuStatsRootTest, ModuleStatsEmitTrace)
     EXPECT_EQ(stats.mma.microtilesIssued.value(), 1);
     EXPECT_EQ(trace_sink.emitted(), 8);
     EXPECT_EQ(trace_sink.dropped(), 0);
+    ASSERT_EQ(trace_sink.queuedRecords(), 8);
+    expectTraceEvent(trace_sink.queuedRecord(0), "sram_accept");
+    expectTraceEvent(trace_sink.queuedRecord(1), "sram_replay");
+    expectTraceEvent(trace_sink.queuedRecord(2), "reggroup_stall");
+    expectTraceEvent(trace_sink.queuedRecord(3), "dma_beat");
+    expectTraceEvent(trace_sink.queuedRecord(4), "tcp_beat");
+    expectTraceEvent(trace_sink.queuedRecord(5), "ldst_vrf_beat");
+    expectTraceEvent(trace_sink.queuedRecord(6), "mma_microtile_issue");
+    expectTraceEvent(trace_sink.queuedRecord(7), "m64_active_start_interval");
+    EXPECT_EQ(trace_sink.queuedRecord(0).event.payloadBytes, 32);
+    EXPECT_EQ(trace_sink.queuedRecord(1).event.retryReason, 3);
+    EXPECT_EQ(trace_sink.queuedRecord(2).event.stallReason, 4);
+    EXPECT_EQ(trace_sink.queuedRecord(7).event.payloadBytes, 64);
     EXPECT_EQ(stats.trace.recordsEmitted.value(), 8);
     EXPECT_EQ(stats.trace.recordsDropped.value(), 0);
+}
+
+TEST(LpuTraceSinkTest, RequiredEventsHaveSchemaFields)
+{
+    auto config = makeLpuTraceConfig(true, "jsonl", true, false, 32);
+    LpuTraceSink sink{config};
+
+    const char *events[] = {
+        "o3_commit_attempt",
+        "o3_retry",
+        "o3_accept",
+        "o3_sync_fault",
+        "o3_pre_accept_squash",
+        "descriptor_snapshot",
+        "uop_accept",
+        "token_allocated",
+        "token_exec_done",
+        "token_vis_done",
+        "token_done_err",
+        "token_observed",
+        "sram_accept",
+        "sram_replay",
+        "sram_stall",
+        "sram_reject",
+        "dma_beat",
+        "tcp_beat",
+        "ldst_vrf_beat",
+        "reggroup_stall",
+        "mma_microtile_issue",
+        "m64_active_start_interval",
+        "async_fault",
+    };
+
+    for (const auto *event : events) {
+        auto record = traceRecord();
+        record.event.event = event;
+        auto resp = sink.emitTrace(record);
+        EXPECT_EQ(resp.status, LpuStatus::DoneOk);
+        EXPECT_EQ(resp.acceptedRecords, 1);
+    }
+
+    ASSERT_EQ(sink.queuedRecords(), std::size(events));
+    for (std::size_t i = 0; i < std::size(events); ++i) {
+        expectTraceEvent(sink.queuedRecord(i), events[i]);
+    }
 }
 
 TEST(LpuTraceSinkTest, NonBlockingDropAndConfigScrub)
