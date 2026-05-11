@@ -3,3 +3,12 @@
 Import('*')
 
 Source('LpuClockedModule.cc')
+Source('lpu_stats.cc')
+Source('lpu_trace.cc')
+
+GTest('lpu_stats_trace.test', 'lpu_stats_trace.test.cc',
+      'lpu_stats.cc', 'lpu_trace.cc',
+      '../../base/statistics.cc',
+      '../../base/stats/group.cc', '../../base/stats/info.cc',
+      '../../base/stats/storage.cc',
+      with_tag('gem5 serialize'))

@@ -215,7 +215,7 @@ LpuO3Bridge::acceptTcpReservationForPr2Harness(
     auto reserve_resp = owner.completionTable->reserveAccept(reserve_req);
     if (reserve_resp.status == LpuStatus::Stall) {
         scheduleOwnerTick();
-        ++owner.stats.o3.xtmRetries;
+        ++owner.stats.o3.xtmRobHeadRetries;
         ++owner.stats.o3.commitStallAccept;
         DPRINTF(LpuO3,
                 "XTM tcp waits for CompletionTable slot "
@@ -1482,7 +1482,6 @@ void
 LpuO3Bridge::squashYoungerThan(
     ThreadID tid, InstSeqNum seq_num, uint64_t squashed_xtm)
 {
-    owner.stats.o3.xtmSquashed += squashed_xtm;
     if (squashed_xtm != 0) {
         DPRINTF(LpuO3,
                 "O3 squash removed %llu younger XTM dyninst(s) "
@@ -1505,7 +1504,7 @@ LpuO3Bridge::squashYoungerThan(
                         key.tid, key.seqNum);
                 acceptedResponses.erase(key);
             } else {
-                ++owner.stats.o3.preAcceptSquash;
+                owner.stats.recordPreAcceptSquash();
                 DPRINTF(LpuO3,
                         "XTM pre-accept squash drops attempt "
                         "[tid:%u] [sn:%llu]\n",
@@ -1563,7 +1562,7 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
             if (alloc_resp.status == LpuStatus::Stall) {
                 const auto stall_reason = taddrStallReason(alloc_resp.header);
                 scheduleOwnerTick();
-                ++owner.stats.o3.xtmRetries;
+                ++owner.stats.o3.xtmRobHeadRetries;
                 ++owner.stats.o3.commitStallAccept;
                 recordRetry(cmd, stall_reason);
                 return retryLater(stall_reason);
@@ -1593,7 +1592,7 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
             if (tfe_resp.status == LpuStatus::Stall) {
                 const auto stall_reason = tfeStallReason(tfe_resp);
                 scheduleOwnerTick();
-                ++owner.stats.o3.xtmRetries;
+                ++owner.stats.o3.xtmRobHeadRetries;
                 ++owner.stats.o3.commitStallAccept;
                 recordRetry(cmd, stall_reason);
                 return retryLater(stall_reason);
@@ -1639,7 +1638,7 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
             if (tfe_resp.status == LpuStatus::Stall) {
                 const auto stall_reason = tfeStallReason(tfe_resp);
                 scheduleOwnerTick();
-                ++owner.stats.o3.xtmRetries;
+                ++owner.stats.o3.xtmRobHeadRetries;
                 ++owner.stats.o3.commitStallAccept;
                 DPRINTF(LpuO3,
                         "XTM tcp waits for TensorFrontEnd accept bundle "
@@ -1661,7 +1660,7 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
             if (publish_resp.status == LpuStatus::Stall) {
                 const auto stall_reason = tfeStallReason(publish_resp);
                 scheduleOwnerTick();
-                ++owner.stats.o3.xtmRetries;
+                ++owner.stats.o3.xtmRobHeadRetries;
                 ++owner.stats.o3.commitStallAccept;
                 DPRINTF(LpuO3,
                         "XTM tcp waits for TensorFrontEnd publish boundary "
@@ -1698,7 +1697,7 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
 
             if (wait_resp.status == LpuStatus::Stall) {
                 owner.processTick();
-                ++owner.stats.o3.xtmRetries;
+                ++owner.stats.o3.xtmRobHeadRetries;
                 ++owner.stats.o3.commitStallAccept;
                 DPRINTF(LpuO3,
                         "XTM twait retry on busy token %#llx "
@@ -1771,7 +1770,7 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
             if (free_resp.status == LpuStatus::Stall) {
                 const auto stall_reason = taddrStallReason(free_resp.header);
                 scheduleOwnerTick();
-                ++owner.stats.o3.xtmRetries;
+                ++owner.stats.o3.xtmRobHeadRetries;
                 ++owner.stats.o3.commitStallAccept;
                 recordRetry(cmd, stall_reason);
                 return retryLater(stall_reason);

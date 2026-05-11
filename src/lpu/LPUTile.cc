@@ -8,6 +8,7 @@
 #include "debug/LpuO3.hh"
 #include "debug/LpuTrace.hh"
 #include "lpu/backend/reference_functional_backend.hh"
+#include "lpu/common/lpu_trace.hh"
 #include "lpu/dma/dma_engine.hh"
 #include "lpu/frontend/TensorFrontEnd.hh"
 #include "lpu/ldst/ldst_engine.hh"
@@ -52,68 +53,6 @@ AddrRangeList
 LPUTile::CpuSidePort::getAddrRanges() const
 {
     return tile.getSmemAddrRanges();
-}
-
-LPUTile::O3Stats::O3Stats(statistics::Group *parent)
-    : statistics::Group(parent, "o3"),
-      ADD_STAT(xtmIssued, statistics::units::Count::get(),
-               "XTM instructions presented to the LPU bridge"),
-      ADD_STAT(xtmAccepted, statistics::units::Count::get(),
-               "XTM instructions accepted by the LPU bridge"),
-      ADD_STAT(xtmRetries, statistics::units::Count::get(),
-               "ROB-head XTM retries requested by the LPU bridge"),
-      ADD_STAT(commitStallAccept, statistics::units::Count::get(),
-               "O3 commit stalls while waiting for LPU accept"),
-      ADD_STAT(xtmSquashed, statistics::units::Count::get(),
-               "XTM dyninsts removed by O3 squashes before ROB-head accept"),
-      ADD_STAT(preAcceptSquash, statistics::units::Count::get(),
-               "XTM instructions squashed before LPU accept")
-{
-}
-
-LPUTile::MmaStats::MmaStats(statistics::Group *parent)
-    : statistics::Group(parent, "mma"),
-      ADD_STAT(microtilesIssued, statistics::units::Count::get(),
-               "MMA microtiles issued"),
-      ADD_STAT(m64ActiveStarts, statistics::units::Count::get(),
-               "M64 active-start events")
-{
-}
-
-LPUTile::DrainStats::DrainStats(statistics::Group *parent)
-    : statistics::Group(parent, "drain"),
-      ADD_STAT(requests, statistics::units::Count::get(),
-               "Drain requests received by the LPU tile")
-{
-}
-
-LPUTile::CheckpointStats::CheckpointStats(statistics::Group *parent)
-    : statistics::Group(parent, "checkpoint"),
-      ADD_STAT(serializeCount, statistics::units::Count::get(),
-               "LPU tile checkpoint serializations"),
-      ADD_STAT(unserializeCount, statistics::units::Count::get(),
-               "LPU tile checkpoint restores"),
-      ADD_STAT(restoreValidationFailures, statistics::units::Count::get(),
-               "LPU tile restore validation failures")
-{
-}
-
-LPUTile::TraceStats::TraceStats(statistics::Group *parent)
-    : statistics::Group(parent, "trace"),
-      ADD_STAT(recordsEmitted, statistics::units::Count::get(),
-               "Trace records emitted"),
-      ADD_STAT(recordsDropped, statistics::units::Count::get(),
-               "Trace records dropped")
-{
-}
-
-LPUTile::LpuStatsRoot::LpuStatsRoot(statistics::Group *parent)
-    : o3(parent),
-      mma(parent),
-      drain(parent),
-      checkpoint(parent),
-      trace(parent)
-{
 }
 
 LPUTile::LPUTile(const Params &p)
@@ -174,6 +113,11 @@ LPUTile::LPUTile(const Params &p)
       traceIncludePayloadPreview(p.trace_include_payload_preview),
       traceMaxQueuedRecords(p.trace_max_queued_records),
       gmemRequestorId(Request::invldRequestorId),
+      traceSink(std::make_unique<LpuTraceSink>(makeLpuTraceConfig(
+          p.enable_lpu_trace, p.trace_format,
+          p.trace_include_payload_digest,
+          p.trace_include_payload_preview,
+          static_cast<uint32_t>(p.trace_max_queued_records)))),
       stats(this)
 {
     validateParams(p);
@@ -362,6 +306,10 @@ LPUTile::drain()
         DPRINTF(LpuDrain, "LPUTile drain waits on TensorScheduler\n");
         return DrainState::Draining;
     }
+    if (traceSink->drain() != DrainState::Drained) {
+        DPRINTF(LpuDrain, "LPUTile drain waits on trace sink\n");
+        return DrainState::Draining;
+    }
     DPRINTF(LpuDrain, "LPUTile drained\n");
     return DrainState::Drained;
 }
@@ -428,6 +376,7 @@ LPUTile::serialize(CheckpointOut &cp) const
     tensorScheduler->serialize(cp);
     tensorFrontEnd->serialize(cp);
     o3Bridge->serialize(cp);
+    traceSink->serialize(cp);
 }
 
 void
@@ -518,6 +467,7 @@ LPUTile::unserialize(CheckpointIn &cp)
     tensorScheduler->unserialize(cp);
     tensorFrontEnd->unserialize(cp);
     o3Bridge->unserialize(cp);
+    traceSink->unserialize(cp);
 }
 
 void

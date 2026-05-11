@@ -1,0 +1,406 @@
+#include "lpu/common/lpu_stats.hh"
+
+#include <algorithm>
+
+namespace gem5::lpu
+{
+
+namespace
+{
+
+constexpr unsigned numXtmOpcodes = 10;
+constexpr unsigned defaultReasonBins = 16;
+constexpr unsigned sramClientBins = 8;
+
+void
+initDirectionVector(statistics::Vector &stat)
+{
+    stat.init(static_cast<unsigned>(LpuEngineDirection::NumDirections));
+    stat.subname(static_cast<unsigned>(LpuEngineDirection::Dir0), "dir0");
+    stat.subname(static_cast<unsigned>(LpuEngineDirection::Dir1), "dir1");
+}
+
+} // namespace
+
+unsigned
+xtmOpcodeIndex(XtmOpcode opcode)
+{
+    return static_cast<unsigned>(opcode);
+}
+
+LpuO3CommitStallReason
+mapXtmStallReason(XtmCommitStallReason reason)
+{
+    switch (reason) {
+      case XtmCommitStallReason::None:
+        return LpuO3CommitStallReason::None;
+      case XtmCommitStallReason::DescriptorParserBusy:
+        return LpuO3CommitStallReason::DescriptorMiss;
+      case XtmCommitStallReason::CompletionSlotUnavailable:
+        return LpuO3CommitStallReason::TokenFreeListEmpty;
+      case XtmCommitStallReason::TargetQueueFull:
+        return LpuO3CommitStallReason::SchedulerQueueFull;
+      case XtmCommitStallReason::TAddrRefcountUnavailable:
+      case XtmCommitStallReason::TAddrAllocatorBusy:
+        return LpuO3CommitStallReason::TAddrRefcnt;
+      case XtmCommitStallReason::TokenBusy:
+        return LpuO3CommitStallReason::TwaitNotVisible;
+      case XtmCommitStallReason::FrontendPipelineBusy:
+        return LpuO3CommitStallReason::TfeCredit;
+      case XtmCommitStallReason::LpuDrainInProgress:
+        return LpuO3CommitStallReason::DrainBarrier;
+      case XtmCommitStallReason::Unsupported:
+        return LpuO3CommitStallReason::InternalInvariant;
+    }
+    return LpuO3CommitStallReason::InternalInvariant;
+}
+
+LpuO3Stats::LpuO3Stats(statistics::Group *parent)
+    : statistics::Group(parent, "o3"),
+      ADD_STAT(xtmIssued, statistics::units::Count::get(),
+               "XTM instructions presented to the LPU bridge"),
+      ADD_STAT(xtmRobHeadRetries, statistics::units::Count::get(),
+               "ROB-head XTM retries requested by the LPU bridge"),
+      syncRejectByOpcode(this, "syncRejectByOpcode",
+                         statistics::units::Count::get(),
+                         "Precise sync rejects by XTM opcode"),
+      ADD_STAT(xtmSquashedBeforeAccept, statistics::units::Count::get(),
+               "XTM instructions squashed before LPU accept"),
+      ADD_STAT(xtmAccepted, statistics::units::Count::get(),
+               "XTM instructions accepted by the LPU bridge"),
+      ADD_STAT(commitStallAccept, statistics::units::Count::get(),
+               "O3 commit stalls while waiting for LPU accept"),
+      ADD_STAT(commitStallTwait, statistics::units::Count::get(),
+               "O3 commit stalls on twait visibility"),
+      ADD_STAT(tqueryBusy, statistics::units::Count::get(),
+               "tquery observations of busy tokens"),
+      ADD_STAT(tqueryTerminalObserve, statistics::units::Count::get(),
+               "tquery observations of terminal tokens"),
+      ADD_STAT(squashedPreAcceptXtm, statistics::units::Count::get(),
+               "Pre-accept XTM squashes with no token side effect"),
+      ADD_STAT(rejectedWrongPathSideEffects, statistics::units::Count::get(),
+               "Rejected wrong-path side effect assertions"),
+      ADD_STAT(tokenAllocAtAccept, statistics::units::Count::get(),
+               "Tokens allocated at an accepted XTM boundary"),
+      ADD_STAT(tokenStaleEpochReject, statistics::units::Count::get(),
+               "Stale token epoch rejects observed by O3"),
+      ADD_STAT(regGroupScoreboardStalls, statistics::units::Count::get(),
+               "O3-facing stalls attributed to RegGroupScoreboard"),
+      ADD_STAT(asyncFaultsNoSquash, statistics::units::Count::get(),
+               "Accepted async faults that do not redirect O3")
+{
+    syncRejectByOpcode.init(numXtmOpcodes);
+}
+
+LpuTokenStats::LpuTokenStats(statistics::Group *parent)
+    : statistics::Group(parent, "token"),
+      ADD_STAT(allocated, statistics::units::Count::get(),
+               "Completion tokens allocated at accept"),
+      ADD_STAT(execDone, statistics::units::Count::get(),
+               "Completion tokens reaching exec_done"),
+      ADD_STAT(visDone, statistics::units::Count::get(),
+               "Completion tokens reaching vis_done"),
+      ADD_STAT(doneErr, statistics::units::Count::get(),
+               "Completion tokens reaching DoneErr"),
+      ADD_STAT(observed, statistics::units::Count::get(),
+               "Terminal tokens observed by tquery/twait"),
+      ADD_STAT(reusable, statistics::units::Count::get(),
+               "Completion slots returned to reusable/free state"),
+      ADD_STAT(execToVisLatency, statistics::units::Cycle::get(),
+               "Cycles between exec_done and vis_done")
+{
+}
+
+LpuSramStats::LpuSramStats(statistics::Group *parent, const char *name)
+    : statistics::Group(parent, name),
+      bytesByClient(this, "bytesByClient", statistics::units::Byte::get(),
+                    "SRAM payload bytes by client"),
+      replayByReason(this, "replayByReason", statistics::units::Count::get(),
+                     "SRAM replay events by reason"),
+      stallByReason(this, "stallByReason", statistics::units::Count::get(),
+                    "SRAM stall events by reason"),
+      rejectByReason(this, "rejectByReason", statistics::units::Count::get(),
+                     "SRAM reject events by reason"),
+      ADD_STAT(dualLaneGrants, statistics::units::Count::get(),
+               "Cycles with dual-lane SRAM service grants")
+{
+    bytesByClient.init(sramClientBins);
+    replayByReason.init(defaultReasonBins);
+    stallByReason.init(defaultReasonBins);
+    rejectByReason.init(defaultReasonBins);
+}
+
+LpuRegGroupStats::LpuRegGroupStats(statistics::Group *parent)
+    : statistics::Group(parent, "reggroup"),
+      stallByReason(this, "stallByReason", statistics::units::Count::get(),
+                    "RegGroup stalls by reason")
+{
+    stallByReason.init(defaultReasonBins);
+}
+
+LpuEngineStats::LpuEngineStats(statistics::Group *parent, const char *name)
+    : statistics::Group(parent, name),
+      bytesByDirection(this, "bytesByDirection",
+                       statistics::units::Byte::get(),
+                       "Engine payload bytes by direction"),
+      ADD_STAT(gmemRetries, statistics::units::Count::get(),
+               "GMEM timing retry callbacks or send blockage")
+{
+    initDirectionVector(bytesByDirection);
+}
+
+LpuMmaStats::LpuMmaStats(statistics::Group *parent)
+    : statistics::Group(parent, "mma"),
+      ADD_STAT(microtilesIssued, statistics::units::Count::get(),
+               "MMA microtiles issued"),
+      ADD_STAT(m64ActiveStartIntervalHist, statistics::units::Cycle::get(),
+               "M64 active-start interval histogram"),
+      m64WindowSlipByReason(this, "m64WindowSlipByReason",
+                            statistics::units::Count::get(),
+                            "M64 active-start slip attribution")
+{
+    m64WindowSlipByReason.init(
+        static_cast<unsigned>(LpuM64SlipReason::NumReasons));
+}
+
+LpuDrainStats::LpuDrainStats(statistics::Group *parent)
+    : statistics::Group(parent, "drain"),
+      ADD_STAT(requests, statistics::units::Count::get(),
+               "Drain requests received by the LPU tile")
+{
+}
+
+LpuCheckpointStats::LpuCheckpointStats(statistics::Group *parent)
+    : statistics::Group(parent, "checkpoint"),
+      ADD_STAT(serializeCount, statistics::units::Count::get(),
+               "LPU tile checkpoint serializations"),
+      ADD_STAT(unserializeCount, statistics::units::Count::get(),
+               "LPU tile checkpoint restores"),
+      ADD_STAT(restoreValidationFailures, statistics::units::Count::get(),
+               "LPU tile restore validation failures")
+{
+}
+
+LpuTraceStats::LpuTraceStats(statistics::Group *parent)
+    : statistics::Group(parent, "trace"),
+      ADD_STAT(recordsEmitted, statistics::units::Count::get(),
+               "Trace records emitted"),
+      ADD_STAT(recordsDropped, statistics::units::Count::get(),
+               "Trace records dropped")
+{
+}
+
+LpuStatsRoot::LpuStatsRoot(statistics::Group *parent)
+    : o3(parent),
+      token(parent),
+      smem(parent, "smem"),
+      tmem(parent, "tmem"),
+      reggroup(parent),
+      dma(parent, "dma"),
+      tcp(parent, "tcp"),
+      ldst(parent, "ldst"),
+      mma(parent),
+      drain(parent),
+      checkpoint(parent),
+      trace(parent),
+      asyncFaultsByModule(parent, "asyncFaultsByModule",
+                          statistics::units::Count::get(),
+                          "Accepted async runtime faults by module")
+{
+    asyncFaultsByModule.init(
+        static_cast<unsigned>(LpuAsyncFaultModule::NumModules));
+    regStats();
+}
+
+void
+LpuStatsRoot::regStats()
+{
+    token.execToVisLatency.init(16);
+    mma.m64ActiveStartIntervalHist.init(5);
+}
+
+void
+LpuStatsRoot::recordO3CommitAttempt(const XtmO3Command &cmd)
+{
+    (void)cmd;
+    ++o3.xtmIssued;
+}
+
+void
+LpuStatsRoot::recordRobHeadRetry(
+    const XtmO3Command &cmd, XtmCommitStallReason reason)
+{
+    (void)cmd;
+    ++o3.xtmRobHeadRetries;
+    const auto mapped = mapXtmStallReason(reason);
+    if (mapped == LpuO3CommitStallReason::TwaitNotVisible) {
+        ++o3.commitStallTwait;
+    } else if (mapped == LpuO3CommitStallReason::RegGroupHazard) {
+        ++o3.regGroupScoreboardStalls;
+    } else {
+        ++o3.commitStallAccept;
+    }
+}
+
+void
+LpuStatsRoot::recordO3Accept(const XtmO3Command &cmd, Token token_bits)
+{
+    (void)cmd;
+    ++o3.xtmAccepted;
+    if (token_bits.validBits()) {
+        ++o3.tokenAllocAtAccept;
+    }
+}
+
+void
+LpuStatsRoot::recordSyncReject(const XtmO3Command &cmd)
+{
+    const unsigned index = xtmOpcodeIndex(cmd.opcode);
+    if (index < numXtmOpcodes) {
+        ++o3.syncRejectByOpcode[index];
+    }
+}
+
+void
+LpuStatsRoot::recordPreAcceptSquash(uint64_t count)
+{
+    o3.xtmSquashedBeforeAccept += count;
+    o3.squashedPreAcceptXtm += count;
+}
+
+void
+LpuStatsRoot::recordTokenLifecycle(
+    Token token_bits, LpuTokenTransition transition, Tick latency)
+{
+    (void)token_bits;
+    switch (transition) {
+      case LpuTokenTransition::Allocated:
+        ++token.allocated;
+        break;
+      case LpuTokenTransition::ExecDone:
+        ++token.execDone;
+        break;
+      case LpuTokenTransition::VisDone:
+        ++token.visDone;
+        token.execToVisLatency.sample(latency);
+        break;
+      case LpuTokenTransition::DoneErr:
+        ++token.doneErr;
+        break;
+      case LpuTokenTransition::Observed:
+        ++token.observed;
+        break;
+      case LpuTokenTransition::Reusable:
+        ++token.reusable;
+        break;
+    }
+}
+
+void
+LpuStatsRoot::recordSramAdmission(
+    LpuSramSpace space, uint16_t client, LpuStatus status,
+    uint16_t reason, uint64_t bytes)
+{
+    auto &target = space == LpuSramSpace::Smem ? smem : tmem;
+    if (client < sramClientBins) {
+        target.bytesByClient[client] += bytes;
+    }
+    switch (status) {
+      case LpuStatus::Replay:
+        if (reason < defaultReasonBins) {
+            ++target.replayByReason[reason];
+        }
+        break;
+      case LpuStatus::Stall:
+        if (reason < defaultReasonBins) {
+            ++target.stallByReason[reason];
+        }
+        break;
+      case LpuStatus::Reject:
+        if (reason < defaultReasonBins) {
+            ++target.rejectByReason[reason];
+        }
+        break;
+      default:
+        break;
+    }
+}
+
+void
+LpuStatsRoot::recordRegGroupStall(uint16_t reason)
+{
+    if (reason < defaultReasonBins) {
+        ++reggroup.stallByReason[reason];
+    }
+    ++o3.regGroupScoreboardStalls;
+}
+
+void
+LpuStatsRoot::recordEngineBytes(
+    LpuEngineKind engine, LpuEngineDirection direction, uint64_t bytes)
+{
+    LpuEngineStats *target = nullptr;
+    switch (engine) {
+      case LpuEngineKind::Dma:
+        target = &dma;
+        break;
+      case LpuEngineKind::Tcp:
+        target = &tcp;
+        break;
+      case LpuEngineKind::Ldst:
+        target = &ldst;
+        break;
+      case LpuEngineKind::NumEngines:
+        return;
+    }
+    const unsigned dir = static_cast<unsigned>(direction);
+    if (dir < static_cast<unsigned>(LpuEngineDirection::NumDirections)) {
+        target->bytesByDirection[dir] += bytes;
+    }
+}
+
+void
+LpuStatsRoot::recordGmemRetry()
+{
+    ++dma.gmemRetries;
+}
+
+void
+LpuStatsRoot::recordMmaMicrotileIssue()
+{
+    ++mma.microtilesIssued;
+}
+
+void
+LpuStatsRoot::recordM64ActiveStart(Tick cycle, LpuM64SlipReason slip)
+{
+    if (hasLastM64Start) {
+        mma.m64ActiveStartIntervalHist.sample(cycle - lastM64Start);
+    }
+    lastM64Start = cycle;
+    hasLastM64Start = true;
+
+    const unsigned index = static_cast<unsigned>(slip);
+    if (index < static_cast<unsigned>(LpuM64SlipReason::NumReasons)) {
+        ++mma.m64WindowSlipByReason[index];
+    }
+}
+
+void
+LpuStatsRoot::recordAsyncFault(LpuAsyncFaultModule module)
+{
+    const unsigned index = static_cast<unsigned>(module);
+    if (index < static_cast<unsigned>(LpuAsyncFaultModule::NumModules)) {
+        ++asyncFaultsByModule[index];
+    }
+    ++o3.asyncFaultsNoSquash;
+}
+
+void
+LpuStatsRoot::recordTraceResult(const LpuTraceSinkResp &resp)
+{
+    trace.recordsEmitted += resp.acceptedRecords;
+    trace.recordsDropped += resp.droppedRecords;
+}
+
+} // namespace gem5::lpu

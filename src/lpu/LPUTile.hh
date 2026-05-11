@@ -9,6 +9,8 @@
 #include "base/statistics.hh"
 #include "cpu/o3/dyn_inst_ptr.hh"
 #include "lpu/Xtm.hh"
+#include "lpu/common/lpu_stats.hh"
+#include "lpu/common/lpu_trace.hh"
 #include "mem/port.hh"
 #include "mem/tport.hh"
 #include "params/LPUTile.hh"
@@ -26,6 +28,7 @@ class CompletionTable;
 class DmaEngine;
 class LdstEngine;
 class LpuO3Bridge;
+class LpuTraceSink;
 class MmaEngine;
 class RangeScoreboard;
 class TensorFunctionalBackend;
@@ -83,61 +86,6 @@ class LPUTile : public ClockedObject
         LPUTile &tile;
     };
 
-    struct O3Stats : public statistics::Group
-    {
-        explicit O3Stats(statistics::Group *parent);
-
-        statistics::Scalar xtmIssued;
-        statistics::Scalar xtmAccepted;
-        statistics::Scalar xtmRetries;
-        statistics::Scalar commitStallAccept;
-        statistics::Scalar xtmSquashed;
-        statistics::Scalar preAcceptSquash;
-    };
-
-    struct MmaStats : public statistics::Group
-    {
-        explicit MmaStats(statistics::Group *parent);
-
-        statistics::Scalar microtilesIssued;
-        statistics::Scalar m64ActiveStarts;
-    };
-
-    struct DrainStats : public statistics::Group
-    {
-        explicit DrainStats(statistics::Group *parent);
-
-        statistics::Scalar requests;
-    };
-
-    struct CheckpointStats : public statistics::Group
-    {
-        explicit CheckpointStats(statistics::Group *parent);
-
-        statistics::Scalar serializeCount;
-        statistics::Scalar unserializeCount;
-        statistics::Scalar restoreValidationFailures;
-    };
-
-    struct TraceStats : public statistics::Group
-    {
-        explicit TraceStats(statistics::Group *parent);
-
-        statistics::Scalar recordsEmitted;
-        statistics::Scalar recordsDropped;
-    };
-
-    struct LpuStatsRoot
-    {
-        explicit LpuStatsRoot(statistics::Group *parent);
-
-        O3Stats o3;
-        MmaStats mma;
-        DrainStats drain;
-        CheckpointStats checkpoint;
-        TraceStats trace;
-    };
-
     void validateParams(const Params &p) const;
     void scheduleTickIfNeeded();
     void scheduleTickForRestoredWork();
@@ -187,6 +135,7 @@ class LPUTile : public ClockedObject
     bool traceIncludePayloadPreview;
     uint64_t traceMaxQueuedRecords;
     RequestorID gmemRequestorId;
+    std::unique_ptr<LpuTraceSink> traceSink;
     LpuStatsRoot stats;
 };
 

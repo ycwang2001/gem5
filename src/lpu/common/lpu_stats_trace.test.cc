@@ -1,0 +1,140 @@
+#include <gtest/gtest.h>
+
+#include "base/statistics.hh"
+#include "lpu/common/lpu_stats.hh"
+#include "lpu/common/lpu_trace.hh"
+#include "sim/root.hh"
+
+namespace gem5
+{
+
+Root *Root::_root = nullptr;
+
+} // namespace gem5
+
+namespace gem5::lpu
+{
+
+namespace
+{
+
+XtmO3Command
+xtmCommand(XtmOpcode opcode)
+{
+    XtmO3Command cmd;
+    cmd.opcode = opcode;
+    cmd.tid = 0;
+    cmd.seqNum = 42;
+    return cmd;
+}
+
+LpuTraceRecord
+traceRecord()
+{
+    LpuTraceRecord record;
+    record.event.module = "LpuStatsTraceTest";
+    record.event.event = "token_allocated";
+    record.event.cycle = 10;
+    record.event.debugId.tid = 0;
+    record.event.debugId.seqNum = 42;
+    record.event.status = LpuStatus::Accept;
+    record.event.payloadBytes = 16;
+    record.event.payloadDigest = 0x1234;
+    record.payloadPreviewBytes = 4;
+    record.payloadPreview[0] = 0xaa;
+    return record;
+}
+
+} // namespace
+
+TEST(LpuStatsRootTest, RequiredCountersCanBeRecorded)
+{
+    statistics::Group stats_parent{nullptr};
+    LpuStatsRoot stats{&stats_parent};
+    const auto cmd = xtmCommand(XtmOpcode::Tcp);
+
+    stats.recordO3CommitAttempt(cmd);
+    stats.recordRobHeadRetry(
+        cmd, XtmCommitStallReason::CompletionSlotUnavailable);
+    stats.recordO3Accept(cmd, Token{encodeToken(
+        TokenBits{CompletionEngine::Tcp, 1, 1, 0, 0})});
+    stats.recordSyncReject(cmd);
+    stats.recordPreAcceptSquash();
+    stats.recordTokenLifecycle(
+        Token{1}, LpuTokenTransition::Allocated);
+    stats.recordTokenLifecycle(
+        Token{1}, LpuTokenTransition::ExecDone);
+    stats.recordTokenLifecycle(
+        Token{1}, LpuTokenTransition::VisDone, 7);
+    stats.recordTokenLifecycle(
+        Token{1}, LpuTokenTransition::DoneErr);
+    stats.recordTokenLifecycle(
+        Token{1}, LpuTokenTransition::Observed);
+    stats.recordTokenLifecycle(
+        Token{1}, LpuTokenTransition::Reusable);
+    stats.recordSramAdmission(
+        LpuSramSpace::Smem, 1, LpuStatus::Replay, 2, 32);
+    stats.recordSramAdmission(
+        LpuSramSpace::Tmem, 1, LpuStatus::Reject, 3, 64);
+    stats.recordRegGroupStall(4);
+    stats.recordEngineBytes(
+        LpuEngineKind::Dma, LpuEngineDirection::Dir0, 128);
+    stats.recordEngineBytes(
+        LpuEngineKind::Tcp, LpuEngineDirection::Dir1, 256);
+    stats.recordGmemRetry();
+    stats.recordMmaMicrotileIssue();
+    stats.recordM64ActiveStart(100);
+    stats.recordM64ActiveStart(164, LpuM64SlipReason::SchedulerFairness);
+    stats.recordAsyncFault(LpuAsyncFaultModule::Tcp);
+
+    EXPECT_EQ(stats.o3.xtmIssued.value(), 1);
+    EXPECT_EQ(stats.o3.xtmRobHeadRetries.value(), 1);
+    EXPECT_EQ(stats.o3.xtmAccepted.value(), 1);
+    EXPECT_EQ(stats.o3.tokenAllocAtAccept.value(), 1);
+    EXPECT_EQ(stats.o3.xtmSquashedBeforeAccept.value(), 1);
+    EXPECT_EQ(stats.o3.squashedPreAcceptXtm.value(), 1);
+    EXPECT_EQ(stats.token.allocated.value(), 1);
+    EXPECT_EQ(stats.token.execDone.value(), 1);
+    EXPECT_EQ(stats.token.visDone.value(), 1);
+    EXPECT_EQ(stats.token.doneErr.value(), 1);
+    EXPECT_EQ(stats.token.observed.value(), 1);
+    EXPECT_EQ(stats.token.reusable.value(), 1);
+    EXPECT_EQ(stats.smem.bytesByClient[1].value(), 32);
+    EXPECT_EQ(stats.smem.replayByReason[2].value(), 1);
+    EXPECT_EQ(stats.tmem.bytesByClient[1].value(), 64);
+    EXPECT_EQ(stats.tmem.rejectByReason[3].value(), 1);
+    EXPECT_EQ(stats.reggroup.stallByReason[4].value(), 1);
+    EXPECT_EQ(stats.dma.bytesByDirection[0].value(), 128);
+    EXPECT_EQ(stats.tcp.bytesByDirection[1].value(), 256);
+    EXPECT_EQ(stats.dma.gmemRetries.value(), 1);
+    EXPECT_EQ(stats.mma.microtilesIssued.value(), 1);
+    EXPECT_EQ(stats.asyncFaultsByModule[
+                  static_cast<unsigned>(LpuAsyncFaultModule::Tcp)].value(),
+              1);
+    EXPECT_EQ(stats.o3.asyncFaultsNoSquash.value(), 1);
+}
+
+TEST(LpuTraceSinkTest, NonBlockingDropAndConfigScrub)
+{
+    auto config = makeLpuTraceConfig(true, "jsonl", false, false, 1);
+    LpuTraceSink sink{config};
+
+    auto first = sink.emitTrace(traceRecord());
+    EXPECT_EQ(first.status, LpuStatus::DoneOk);
+    EXPECT_EQ(first.acceptedRecords, 1);
+    EXPECT_EQ(first.droppedRecords, 0);
+    EXPECT_EQ(sink.emitted(), 1);
+    EXPECT_EQ(sink.dropped(), 0);
+    EXPECT_EQ(sink.nextSeq(), 1);
+    EXPECT_EQ(sink.drain(), DrainState::Draining);
+
+    auto second = sink.emitTrace(traceRecord());
+    EXPECT_EQ(second.acceptedRecords, 0);
+    EXPECT_EQ(second.droppedRecords, 1);
+    EXPECT_EQ(sink.dropped(), 1);
+
+    EXPECT_TRUE(sink.flush());
+    EXPECT_EQ(sink.drain(), DrainState::Drained);
+}
+
+} // namespace gem5::lpu
