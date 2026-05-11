@@ -174,6 +174,69 @@ writeTmem(TmemSubsystem &tmem, TAddr taddr, const std::vector<uint8_t> &bytes)
     }
 }
 
+void
+commitTaddr(TAddrTable &taddr)
+{
+    taddr.evaluate();
+    taddr.commitTick();
+}
+
+TAddr
+allocMmaTaddr(
+    TAddrTable &taddr, Token tok, uint32_t bytes,
+    TAddrClass alloc_class = TAddrClass::Acc)
+{
+    TAddrAllocReq req;
+    req.header = header(tok);
+    req.requestWord = static_cast<uint64_t>(alloc_class) << 4;
+    while ((32U << (req.requestWord & 0xf)) < bytes) {
+        ++req.requestWord;
+    }
+    req.allocClass = alloc_class;
+    auto resp = taddr.tryAllocAtRobHead(req);
+    EXPECT_EQ(resp.status, LpuStatus::Accept);
+    commitTaddr(taddr);
+    return resp.taddr;
+}
+
+MmaQueueEntry
+makeMmaEntry(
+    Token tok, TAddr daddr, MmaAccMode acc_mode = MmaAccMode::Overwrite)
+{
+    MmaQueueEntry entry;
+    entry.header = header(tok);
+    entry.token = tok;
+    entry.descriptorId = 0x3000;
+    entry.desc.shapeId = 0x0100;
+    entry.desc.dotKind = DotKind::BF16;
+    entry.desc.accMode = acc_mode;
+    entry.desc.aSource = TensorSpace::Smem;
+    entry.desc.bSource = TensorSpace::Smem;
+    entry.desc.aSaddr = 0x1000;
+    entry.desc.bSaddr = 0x2000;
+    entry.desc.dTaddr = daddr;
+    entry.desc.dOffset = 0;
+    entry.desc.layoutA = smemLinearLayoutRow();
+    entry.desc.layoutB = smemLinearLayoutRow();
+    entry.desc.layoutD = tmemResultCDLinearLayoutRow();
+    return entry;
+}
+
+void
+runMmaTicks(
+    SmemSubsystem &smem, TmemSubsystem &tmem, MmaEngine &engine,
+    unsigned cycles)
+{
+    for (unsigned i = 0; i < cycles; ++i) {
+        smem.evaluate();
+        smem.commitTick();
+        tmem.evaluate();
+        tmem.commitTick();
+        engine.evaluate();
+        engine.commitTick();
+    }
+}
+
 class MmaEngineTest : public testing::Test
 {
   protected:
@@ -205,8 +268,7 @@ class MmaEngineTest : public testing::Test
     void
     commitControlModules()
     {
-        taddr.evaluate();
-        taddr.commitTick();
+        commitTaddr(taddr);
     }
 
     TAddr
@@ -214,52 +276,19 @@ class MmaEngineTest : public testing::Test
         Token tok, uint32_t bytes,
         TAddrClass alloc_class = TAddrClass::Acc)
     {
-        TAddrAllocReq req;
-        req.header = header(tok);
-        req.requestWord = static_cast<uint64_t>(alloc_class) << 4;
-        while ((32U << (req.requestWord & 0xf)) < bytes) {
-            ++req.requestWord;
-        }
-        req.allocClass = alloc_class;
-        auto resp = taddr.tryAllocAtRobHead(req);
-        EXPECT_EQ(resp.status, LpuStatus::Accept);
-        commitControlModules();
-        return resp.taddr;
+        return allocMmaTaddr(taddr, tok, bytes, alloc_class);
     }
 
     MmaQueueEntry
     entry(Token tok, TAddr daddr, MmaAccMode acc_mode = MmaAccMode::Overwrite)
     {
-        MmaQueueEntry entry;
-        entry.header = header(tok);
-        entry.token = tok;
-        entry.descriptorId = 0x3000;
-        entry.desc.shapeId = 0x0100;
-        entry.desc.dotKind = DotKind::BF16;
-        entry.desc.accMode = acc_mode;
-        entry.desc.aSource = TensorSpace::Smem;
-        entry.desc.bSource = TensorSpace::Smem;
-        entry.desc.aSaddr = 0x1000;
-        entry.desc.bSaddr = 0x2000;
-        entry.desc.dTaddr = daddr;
-        entry.desc.dOffset = 0;
-        entry.desc.layoutA = smemLinearLayoutRow();
-        entry.desc.layoutB = smemLinearLayoutRow();
-        entry.desc.layoutD = tmemResultCDLinearLayoutRow();
-        return entry;
+        return makeMmaEntry(tok, daddr, acc_mode);
     }
 
     void
     runTicks(unsigned cycles = 500)
     {
-        for (unsigned i = 0; i < cycles; ++i) {
-            smem.evaluate();
-            smem.commitTick();
-            tmem.evaluate();
-            tmem.commitTick();
-            engine.evaluate();
-            engine.commitTick();
-        }
+        runMmaTicks(smem, tmem, engine, cycles);
     }
 };
 
@@ -516,6 +545,121 @@ TEST_F(MmaEngineSerializationTest, CheckpointRestoresIdleEngine)
     EXPECT_EQ(restored.validBSlots(), 0);
     EXPECT_EQ(restored.validDBanks(), 0);
     EXPECT_TRUE(restored_updates.empty());
+}
+
+TEST_F(MmaEngineSerializationTest, CheckpointRestoresActiveBackendPayload)
+{
+    statistics::Group stats_root{nullptr};
+    LpuStatsRoot shared_stats{&stats_root};
+    SmemSubsystem smem{
+        "mma_active_checkpoint_source.smem", 0x40000000, 256 * 1024,
+        &stats_root};
+    TAddrTable taddr{
+        "mma_active_checkpoint_source.taddr", TmemSize, &stats_root};
+    TmemSubsystem tmem{
+        "mma_active_checkpoint_source.tmem", TmemSize, &taddr,
+        &stats_root};
+    ReferenceFunctionalBackend backend;
+    std::vector<CompletionUpdateReq> updates;
+    MmaEngine engine{
+        "mma_active_checkpoint_source.engine", smem, tmem, backend,
+        [&updates](const CompletionUpdateReq &req) {
+            updates.push_back(req);
+            CompletionUpdateResp resp;
+            resp.status = LpuStatus::Accept;
+            resp.header.status = LpuStatus::Accept;
+            resp.debugId = req.header.debugId;
+            return resp;
+        },
+        &stats_root};
+    engine.setSharedStats(&shared_stats);
+
+    const auto tok = token(9);
+    const auto daddr = allocMmaTaddr(taddr, tok, M64OutputBytes);
+    std::vector<uint8_t> a(512);
+    std::vector<uint8_t> b(512);
+    for (uint16_t i = 0; i < 256; ++i) {
+        writeLe16(a, i * 2, bf16(1.0f));
+        writeLe16(b, i * 2, bf16(2.0f));
+    }
+    writeSmem(smem, 0x1000, a);
+    writeSmem(smem, 0x2000, b);
+
+    ASSERT_EQ(engine.tryAccept(makeMmaEntry(tok, daddr)), LpuStatus::Accept);
+    runMmaTicks(smem, tmem, engine, 5);
+    ASSERT_TRUE(engine.busy());
+    ASSERT_TRUE(engine.hasSerializableLiveState());
+    ASSERT_EQ(backend.mmaCalls(), 1);
+    ASSERT_EQ(engine.validASlots(), 1);
+    ASSERT_EQ(engine.validBSlots(), 1);
+    ASSERT_EQ(engine.validDBanks(), 4);
+    ASSERT_EQ(engine.drain(), DrainState::Drained);
+    ASSERT_TRUE(updates.empty());
+
+    {
+        std::ofstream cp(getCptPath());
+        Serializable::ScopedCheckpointSection scs(cp, "MmaEngine");
+        engine.serialize(cp);
+    }
+
+    statistics::Group restored_stats{nullptr};
+    LpuStatsRoot restored_shared_stats{&restored_stats};
+    SmemSubsystem restored_smem{
+        "mma_active_checkpoint_restored.smem", 0x40000000, 256 * 1024,
+        &restored_stats};
+    TAddrTable restored_taddr{
+        "mma_active_checkpoint_restored.taddr", TmemSize, &restored_stats};
+    TmemSubsystem restored_tmem{
+        "mma_active_checkpoint_restored.tmem", TmemSize, &restored_taddr,
+        &restored_stats};
+    ReferenceFunctionalBackend restored_backend;
+    std::vector<CompletionUpdateReq> restored_updates;
+    MmaEngine restored{
+        "mma_active_checkpoint_restored.engine", restored_smem,
+        restored_tmem, restored_backend,
+        [&restored_updates](const CompletionUpdateReq &req) {
+            restored_updates.push_back(req);
+            CompletionUpdateResp resp;
+            resp.status = LpuStatus::Accept;
+            resp.header.status = LpuStatus::Accept;
+            resp.debugId = req.header.debugId;
+            return resp;
+        },
+        &restored_stats};
+    restored.setSharedStats(&restored_shared_stats);
+
+    const auto restored_daddr = allocMmaTaddr(
+        restored_taddr, tok, M64OutputBytes);
+    ASSERT_EQ(restored_daddr.bits, daddr.bits);
+
+    {
+        CheckpointIn cp(getDirName());
+        Serializable::ScopedCheckpointSection scs(cp, "MmaEngine");
+        restored.unserialize(cp);
+    }
+
+    ASSERT_TRUE(restored.busy());
+    ASSERT_TRUE(restored.hasSerializableLiveState());
+    ASSERT_EQ(restored.validASlots(), 1);
+    ASSERT_EQ(restored.validBSlots(), 1);
+    ASSERT_EQ(restored.validDBanks(), 4);
+    ASSERT_EQ(restored.drain(), DrainState::Drained);
+
+    runMmaTicks(restored_smem, restored_tmem, restored, 500);
+
+    EXPECT_FALSE(restored.busy());
+    EXPECT_FALSE(restored.hasSerializableLiveState());
+    EXPECT_EQ(restored.drain(), DrainState::Drained);
+    EXPECT_EQ(restored_backend.mmaCalls(), 63);
+    const auto result = readTmem(restored_tmem, restored_daddr, 0, 1024);
+    EXPECT_EQ(readFp32(result, 0), 128.0f);
+    EXPECT_EQ(readFp32(result, 1020), 128.0f);
+    const auto last_tile = readTmem(
+        restored_tmem, restored_daddr, 15 * 1024, 1024);
+    EXPECT_EQ(readFp32(last_tile, 0), 128.0f);
+    ASSERT_EQ(restored_updates.size(), 2);
+    EXPECT_EQ(restored_updates[0].kind, CompletionUpdateKind::ExecDone);
+    EXPECT_EQ(restored_updates[1].kind, CompletionUpdateKind::VisDoneOk);
 }
 
 } // namespace gem5::lpu
