@@ -284,6 +284,16 @@ class CompletionTable : public LpuClockedModule
 
     struct CommitStatsDelta
     {
+        struct TokenLifecycleStat
+        {
+            Token token;
+            LpuTokenTransition transition = LpuTokenTransition::Allocated;
+            Tick latency = 0;
+            DebugId debugId;
+            Tick cycle = 0;
+            LpuErrorCode error = LpuErrorCode::None;
+        };
+
         uint64_t reserveAccepted = 0;
         uint64_t tokensCommitted = 0;
         uint64_t aborts = 0;
@@ -294,8 +304,7 @@ class CompletionTable : public LpuClockedModule
         uint64_t staleTokenRejects = 0;
         uint64_t terrMirrorEvents = 0;
         uint64_t terrMirrorSuppressed = 0;
-        std::vector<std::pair<Token, LpuTokenTransition>> tokenTransitions;
-        std::vector<std::pair<Token, Tick>> tokenVisLatencies;
+        std::vector<TokenLifecycleStat> tokenLifecycle;
         std::vector<LpuAsyncFaultModule> asyncFaults;
     };
 

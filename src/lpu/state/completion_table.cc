@@ -393,8 +393,9 @@ CompletionTable::applyCommitIntent(
     slot.allocateTick = curTick();
     slot.debugId.tokenBits = token.bits;
     if (count_stats) {
-        pendingCommit.stats.tokenTransitions.push_back(
-            {token, LpuTokenTransition::Allocated});
+        pendingCommit.stats.tokenLifecycle.push_back(
+            {token, LpuTokenTransition::Allocated, 0, slot.debugId,
+             slot.allocateTick});
     }
 }
 
@@ -435,8 +436,9 @@ CompletionTable::applyUpdateIntent(
         slot->state = SlotState::ExecDone;
         slot->execDoneTick = curTick();
         if (count_stats) {
-            pendingCommit.stats.tokenTransitions.push_back(
-                {intent.req.token, LpuTokenTransition::ExecDone});
+            pendingCommit.stats.tokenLifecycle.push_back(
+                {intent.req.token, LpuTokenTransition::ExecDone, 0,
+                 slot->debugId, slot->execDoneTick});
         }
         break;
       case CompletionUpdateKind::VisDoneOk:
@@ -448,8 +450,10 @@ CompletionTable::applyUpdateIntent(
         slot->state = SlotState::VisDoneDoneOk;
         slot->visDoneTick = curTick();
         if (count_stats) {
-            pendingCommit.stats.tokenVisLatencies.push_back(
-                {intent.req.token, slot->visDoneTick - slot->execDoneTick});
+            pendingCommit.stats.tokenLifecycle.push_back(
+                {intent.req.token, LpuTokenTransition::VisDone,
+                 slot->visDoneTick - slot->execDoneTick, slot->debugId,
+                 slot->visDoneTick});
         }
         break;
       case CompletionUpdateKind::RuntimeErrorPendingVis:
@@ -459,8 +463,9 @@ CompletionTable::applyUpdateIntent(
             slot->state = SlotState::ExecDone;
             slot->execDoneTick = curTick();
             if (count_stats) {
-                pendingCommit.stats.tokenTransitions.push_back(
-                    {intent.req.token, LpuTokenTransition::ExecDone});
+                pendingCommit.stats.tokenLifecycle.push_back(
+                    {intent.req.token, LpuTokenTransition::ExecDone, 0,
+                     slot->debugId, slot->execDoneTick});
             }
         }
         break;
@@ -479,10 +484,13 @@ CompletionTable::applyUpdateIntent(
             intent.req.errcode;
         slot->visDoneTick = curTick();
         if (count_stats) {
-            pendingCommit.stats.tokenVisLatencies.push_back(
-                {intent.req.token, slot->visDoneTick - slot->execDoneTick});
-            pendingCommit.stats.tokenTransitions.push_back(
-                {intent.req.token, LpuTokenTransition::DoneErr});
+            pendingCommit.stats.tokenLifecycle.push_back(
+                {intent.req.token, LpuTokenTransition::VisDone,
+                 slot->visDoneTick - slot->execDoneTick, slot->debugId,
+                 slot->visDoneTick, slot->errcode});
+            pendingCommit.stats.tokenLifecycle.push_back(
+                {intent.req.token, LpuTokenTransition::DoneErr, 0,
+                 slot->debugId, slot->visDoneTick, slot->errcode});
             pendingCommit.stats.asyncFaults.push_back(
                 asyncModuleForEngine(slot->engine));
         }
@@ -535,8 +543,9 @@ CompletionTable::applyObserveIntent(
         slot->observedTick = curTick();
         slot->state = SlotState::Observed;
         if (count_stats) {
-            pendingCommit.stats.tokenTransitions.push_back(
-                {intent.token, LpuTokenTransition::Observed});
+            pendingCommit.stats.tokenLifecycle.push_back(
+                {intent.token, LpuTokenTransition::Observed, 0,
+                 slot->debugId, slot->observedTick});
         }
     }
 }
@@ -553,8 +562,9 @@ CompletionTable::applyRecycleIntent(
     const TokenBits parts = decodeToken(intent.token);
     slot->state = SlotState::Reusable;
     if (count_stats) {
-        pendingCommit.stats.tokenTransitions.push_back(
-            {intent.token, LpuTokenTransition::Reusable});
+        pendingCommit.stats.tokenLifecycle.push_back(
+            {intent.token, LpuTokenTransition::Reusable, 0,
+             slot->debugId, curTick()});
     }
     state.epochWrapBlocked |= bumpSlotEpoch(*slot);
     returnSlotToFree(state.slots, state.freeFifo, state.epochWrapBlocked,
@@ -843,12 +853,10 @@ CompletionTable::applyStatsDelta(const CommitStatsDelta &delta)
     stats.terrMirrorEvents += delta.terrMirrorEvents;
     stats.terrMirrorSuppressed += delta.terrMirrorSuppressed;
     if (sharedStats != nullptr) {
-        for (const auto &entry : delta.tokenTransitions) {
-            sharedStats->recordTokenLifecycle(entry.first, entry.second);
-        }
-        for (const auto &entry : delta.tokenVisLatencies) {
+        for (const auto &entry : delta.tokenLifecycle) {
             sharedStats->recordTokenLifecycle(
-                entry.first, LpuTokenTransition::VisDone, entry.second);
+                entry.token, entry.transition, entry.latency, entry.debugId,
+                entry.cycle, entry.error);
         }
         for (auto module : delta.asyncFaults) {
             sharedStats->recordAsyncFault(module);

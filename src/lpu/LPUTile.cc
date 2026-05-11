@@ -121,6 +121,7 @@ LPUTile::LPUTile(const Params &p)
       stats(this)
 {
     validateParams(p);
+    stats.setTraceSink(traceSink.get());
     completionTable->setSharedStats(&stats);
     smemSubsystem->setSharedStats(&stats);
     tmemSubsystem->setSharedStats(&stats);

@@ -192,6 +192,7 @@ struct LpuStatsRoot
     explicit LpuStatsRoot(statistics::Group *parent);
 
     void regStats();
+    void setTraceSink(LpuTraceSink *sink);
     void recordO3CommitAttempt(const XtmO3Command &cmd);
     void recordRobHeadRetry(
         const XtmO3Command &cmd, XtmCommitStallReason reason);
@@ -199,7 +200,9 @@ struct LpuStatsRoot
     void recordSyncReject(const XtmO3Command &cmd);
     void recordPreAcceptSquash(uint64_t count = 1);
     void recordTokenLifecycle(
-        Token token, LpuTokenTransition transition, Tick latency = 0);
+        Token token, LpuTokenTransition transition, Tick latency = 0,
+        DebugId debug_id = {}, Tick cycle = 0,
+        LpuErrorCode error = LpuErrorCode::None);
     void recordSramAdmission(
         LpuSramSpace space, uint16_t client, LpuStatus status,
         uint16_t reason, uint64_t bytes);
@@ -228,6 +231,7 @@ struct LpuStatsRoot
     statistics::Vector asyncFaultsByModule;
 
   private:
+    LpuTraceSink *traceSink = nullptr;
     bool hasLastM64Start = false;
     Tick lastM64Start = 0;
 };

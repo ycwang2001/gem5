@@ -3,6 +3,7 @@
 #include "base/gtest/cur_tick_fake.hh"
 #include "base/statistics.hh"
 #include "lpu/common/lpu_stats.hh"
+#include "lpu/common/lpu_trace.hh"
 #include "lpu/state/completion_table.hh"
 #include "sim/root.hh"
 
@@ -100,6 +101,9 @@ TEST(CompletionTableStatsTest, SharedStatsRecordsLifecycleOnce)
 {
     statistics::Group stats_parent{nullptr};
     LpuStatsRoot shared_stats{&stats_parent};
+    LpuTraceSink trace_sink{
+        makeLpuTraceConfig(true, "jsonl", true, false, 16)};
+    shared_stats.setTraceSink(&trace_sink);
     CompletionTable table{"completion_stats", 8, &stats_parent};
     table.setSharedStats(&shared_stats);
 
@@ -171,6 +175,9 @@ TEST(CompletionTableStatsTest, SharedStatsRecordsLifecycleOnce)
                   static_cast<unsigned>(LpuAsyncFaultModule::Dma)].value(),
               1);
     EXPECT_EQ(shared_stats.o3.asyncFaultsNoSquash.value(), 1);
+    EXPECT_GT(shared_stats.trace.recordsEmitted.value(), 0);
+    EXPECT_EQ(shared_stats.trace.recordsDropped.value(), 0);
+    EXPECT_EQ(trace_sink.dropped(), 0);
 }
 
 } // namespace gem5::lpu

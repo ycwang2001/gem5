@@ -12,6 +12,40 @@ constexpr unsigned numXtmOpcodes = 10;
 constexpr unsigned defaultReasonBins = 16;
 constexpr unsigned sramClientBins = 8;
 
+const char *
+tokenTraceEventName(LpuTokenTransition transition)
+{
+    switch (transition) {
+      case LpuTokenTransition::Allocated:
+        return "token_allocated";
+      case LpuTokenTransition::ExecDone:
+        return "token_exec_done";
+      case LpuTokenTransition::VisDone:
+        return "token_vis_done";
+      case LpuTokenTransition::DoneErr:
+        return "token_done_err";
+      case LpuTokenTransition::Observed:
+        return "token_observed";
+      case LpuTokenTransition::Reusable:
+        return "token_reusable";
+    }
+    return "token_unknown";
+}
+
+LpuStatus
+tokenTraceStatus(LpuTokenTransition transition, LpuErrorCode error)
+{
+    if (transition == LpuTokenTransition::DoneErr ||
+        error != LpuErrorCode::None) {
+        return LpuStatus::DoneErr;
+    }
+    if (transition == LpuTokenTransition::Allocated ||
+        transition == LpuTokenTransition::ExecDone) {
+        return LpuStatus::Accept;
+    }
+    return LpuStatus::DoneOk;
+}
+
 void
 initDirectionVector(statistics::Vector &stat)
 {
@@ -232,6 +266,12 @@ LpuStatsRoot::regStats()
 }
 
 void
+LpuStatsRoot::setTraceSink(LpuTraceSink *sink)
+{
+    traceSink = sink;
+}
+
+void
 LpuStatsRoot::recordO3CommitAttempt(const XtmO3Command &cmd)
 {
     (void)cmd;
@@ -282,7 +322,8 @@ LpuStatsRoot::recordPreAcceptSquash(uint64_t count)
 
 void
 LpuStatsRoot::recordTokenLifecycle(
-    Token token_bits, LpuTokenTransition transition, Tick latency)
+    Token token_bits, LpuTokenTransition transition, Tick latency,
+    DebugId debug_id, Tick cycle, LpuErrorCode error)
 {
     (void)token_bits;
     switch (transition) {
@@ -305,6 +346,31 @@ LpuStatsRoot::recordTokenLifecycle(
       case LpuTokenTransition::Reusable:
         ++token.reusable;
         break;
+    }
+    if (traceSink != nullptr) {
+        debug_id.tokenBits = token_bits.bits;
+        LpuTraceRecord record;
+        record.event.header.sourceModule = "CompletionTable";
+        record.event.header.destModule = "LpuTraceSink";
+        record.event.header.lifetime = PayloadLifetime::EvaluateOnly;
+        record.event.header.ownership = PayloadOwnership::CopiedBytes;
+        record.event.header.copyMovePolicy = "token-lifecycle-trace";
+        record.event.header.tid = debug_id.tid;
+        record.event.header.seqNum = debug_id.seqNum;
+        record.event.header.debugId = debug_id;
+        record.event.cycle = cycle;
+        record.event.module = "CompletionTable";
+        record.event.event = tokenTraceEventName(transition);
+        record.event.tid = debug_id.tid;
+        record.event.seqNum = debug_id.seqNum;
+        record.event.debugId = debug_id;
+        record.event.token = token_bits;
+        record.event.epoch = decodeToken(token_bits).epoch;
+        record.event.status = tokenTraceStatus(transition, error);
+        record.event.error = error;
+        record.event.payloadBytes = 0;
+        const auto resp = traceSink->emitTrace(record);
+        recordTraceResult(resp);
     }
 }
 
