@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <cstdint>
 #include <deque>
+#include <fstream>
 #include <vector>
 
 #include "base/gtest/cur_tick_fake.hh"
+#include "base/gtest/serialization_fixture.hh"
 #include "base/statistics.hh"
 #include "lpu/common/lpu_stats.hh"
 #include "lpu/dma/dma_engine.hh"
@@ -23,6 +25,10 @@ namespace gem5::lpu
 {
 
 GTestTickHandler tickHandler;
+
+class DmaEngineSerializationTest : public SerializationFixture
+{
+};
 
 namespace
 {
@@ -252,6 +258,74 @@ TEST(DmaEngineTest, DmaOutstandingLimitBlocksIssue)
     EXPECT_EQ(gmem.received.size(), 2);
     EXPECT_EQ(dma.outstandingGmemCount(), 2);
     EXPECT_EQ(dma.beatPlanDepth(), 1);
+}
+
+TEST(DmaEngineTest, DmaPeerAcceptedPacketBlocksDrain)
+{
+    statistics::Group statsRoot{nullptr};
+    SmemSubsystem smem{"dma_drain.smem", 0x40000000, 256 * 1024,
+                       &statsRoot};
+    DmaEngine dma{"dma_drain", smem, acceptCompletion,
+                  Request::funcRequestorId, 4, &statsRoot};
+    FakeGmemResponsePort gmem{"dma_drain.gmem"};
+    dma.getGmemPort().bind(gmem);
+
+    auto entry = makeEntry(
+        DmaQueueEntry::Direction::GmemToSmem, 0x1000, 128, 32, 1);
+    ASSERT_EQ(dma.tryAccept(entry), LpuStatus::Accept);
+    dma.evaluate();
+    ASSERT_EQ(gmem.received.size(), 1);
+    EXPECT_TRUE(dma.hasPeerOwnedTimingPackets());
+    EXPECT_EQ(dma.drain(), DrainState::Draining);
+
+    std::vector<uint8_t> pattern(32, 0x5a);
+    gmem.sendReadResp(0, pattern);
+    dma.evaluate();
+    EXPECT_EQ(dma.drain(), DrainState::Draining);
+    smem.commitTick();
+    dma.evaluate();
+    dma.commitTick();
+
+    EXPECT_FALSE(dma.hasPeerOwnedTimingPackets());
+    EXPECT_FALSE(dma.hasSerializableLiveState());
+    EXPECT_EQ(dma.drain(), DrainState::Drained);
+}
+
+TEST_F(DmaEngineSerializationTest, CheckpointRestoresIdleEngine)
+{
+    statistics::Group sourceStats{nullptr};
+    SmemSubsystem smem{"dma_idle_checkpoint.smem", 0x40000000,
+                       256 * 1024, &sourceStats};
+    DmaEngine dma{"dma_idle_checkpoint", smem, acceptCompletion,
+                  Request::funcRequestorId, 4, &sourceStats};
+
+    ASSERT_FALSE(dma.busy());
+    ASSERT_FALSE(dma.retryPending());
+    ASSERT_EQ(dma.outstandingGmemCount(), 0);
+    ASSERT_EQ(dma.drain(), DrainState::Drained);
+
+    {
+        std::ofstream cp(getCptPath());
+        Serializable::ScopedCheckpointSection scs(cp, "DmaEngine");
+        dma.serialize(cp);
+    }
+
+    statistics::Group restoredStats{nullptr};
+    SmemSubsystem restoredSmem{"dma_idle_checkpoint_restored.smem",
+                               0x40000000, 256 * 1024, &restoredStats};
+    DmaEngine restored{"dma_idle_checkpoint_restored", restoredSmem,
+                       acceptCompletion, Request::funcRequestorId, 4,
+                       &restoredStats};
+    {
+        CheckpointIn cp(getDirName());
+        Serializable::ScopedCheckpointSection scs(cp, "DmaEngine");
+        restored.unserialize(cp);
+    }
+
+    EXPECT_FALSE(restored.busy());
+    EXPECT_FALSE(restored.retryPending());
+    EXPECT_EQ(restored.outstandingGmemCount(), 0);
+    EXPECT_EQ(restored.drain(), DrainState::Drained);
 }
 
 TEST(DmaEngineTest, DmaG2sMaterializesSmemBytes)
