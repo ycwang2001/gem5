@@ -68,6 +68,12 @@ CompletionTable::CompletionTable(
     }
 }
 
+void
+CompletionTable::setSharedStats(LpuStatsRoot *stats_root)
+{
+    sharedStats = stats_root;
+}
+
 CompletionReserveResp
 CompletionTable::rejectReserve(
     const CompletionReserveReq &req, LpuErrorCode error) const
@@ -378,13 +384,18 @@ CompletionTable::applyAbortIntent(
 
 void
 CompletionTable::applyCommitIntent(
-    WorkingState &state, const CommitAcceptIntent &intent) const
+    WorkingState &state, const CommitAcceptIntent &intent, bool count_stats)
 {
     auto &slot = state.slots[intent.req.reservation.slot];
+    const Token token = intent.req.provisionalToken;
     slot.state = SlotState::AllocatedBusy;
     slot.valid = true;
     slot.allocateTick = curTick();
-    slot.debugId.tokenBits = intent.req.provisionalToken.bits;
+    slot.debugId.tokenBits = token.bits;
+    if (count_stats) {
+        pendingCommit.stats.tokenTransitions.push_back(
+            {token, LpuTokenTransition::Allocated});
+    }
 }
 
 void
@@ -423,6 +434,10 @@ CompletionTable::applyUpdateIntent(
       case CompletionUpdateKind::ExecDone:
         slot->state = SlotState::ExecDone;
         slot->execDoneTick = curTick();
+        if (count_stats) {
+            pendingCommit.stats.tokenTransitions.push_back(
+                {intent.req.token, LpuTokenTransition::ExecDone});
+        }
         break;
       case CompletionUpdateKind::VisDoneOk:
         fatal_if(hasVisibilityReleaseBlockers(*slot),
@@ -432,6 +447,10 @@ CompletionTable::applyUpdateIntent(
                      slot->visibilityReleaseMask));
         slot->state = SlotState::VisDoneDoneOk;
         slot->visDoneTick = curTick();
+        if (count_stats) {
+            pendingCommit.stats.tokenVisLatencies.push_back(
+                {intent.req.token, slot->visDoneTick - slot->execDoneTick});
+        }
         break;
       case CompletionUpdateKind::RuntimeErrorPendingVis:
         slot->errcode = intent.req.errcode == LpuErrorCode::None ?
@@ -439,6 +458,10 @@ CompletionTable::applyUpdateIntent(
         if (slot->state == SlotState::AllocatedBusy) {
             slot->state = SlotState::ExecDone;
             slot->execDoneTick = curTick();
+            if (count_stats) {
+                pendingCommit.stats.tokenTransitions.push_back(
+                    {intent.req.token, LpuTokenTransition::ExecDone});
+            }
         }
         break;
       case CompletionUpdateKind::VisDoneErr:
@@ -455,6 +478,14 @@ CompletionTable::applyUpdateIntent(
              LpuErrorCode::AsyncRuntimeFault : slot->errcode) :
             intent.req.errcode;
         slot->visDoneTick = curTick();
+        if (count_stats) {
+            pendingCommit.stats.tokenVisLatencies.push_back(
+                {intent.req.token, slot->visDoneTick - slot->execDoneTick});
+            pendingCommit.stats.tokenTransitions.push_back(
+                {intent.req.token, LpuTokenTransition::DoneErr});
+            pendingCommit.stats.asyncFaults.push_back(
+                asyncModuleForEngine(slot->engine));
+        }
         const ThreadID owner_tid = slot->robKey.tid;
         if (terrStickyForTid(state, owner_tid)) {
             if (count_stats) {
@@ -492,7 +523,7 @@ CompletionTable::applyUpdateIntent(
 
 void
 CompletionTable::applyObserveIntent(
-    WorkingState &state, const ObserveIntent &intent)
+    WorkingState &state, const ObserveIntent &intent, bool count_stats)
 {
     auto *slot = findSlot(state.slots, intent.token);
     fatal_if(slot == nullptr,
@@ -503,12 +534,16 @@ CompletionTable::applyObserveIntent(
         slot->observed = true;
         slot->observedTick = curTick();
         slot->state = SlotState::Observed;
+        if (count_stats) {
+            pendingCommit.stats.tokenTransitions.push_back(
+                {intent.token, LpuTokenTransition::Observed});
+        }
     }
 }
 
 void
 CompletionTable::applyRecycleIntent(
-    WorkingState &state, const RecycleIntent &intent)
+    WorkingState &state, const RecycleIntent &intent, bool count_stats)
 {
     auto *slot = findSlot(state.slots, intent.token);
     fatal_if(slot == nullptr,
@@ -517,6 +552,10 @@ CompletionTable::applyRecycleIntent(
              static_cast<unsigned long long>(intent.token.bits));
     const TokenBits parts = decodeToken(intent.token);
     slot->state = SlotState::Reusable;
+    if (count_stats) {
+        pendingCommit.stats.tokenTransitions.push_back(
+            {intent.token, LpuTokenTransition::Reusable});
+    }
     state.epochWrapBlocked |= bumpSlotEpoch(*slot);
     returnSlotToFree(state.slots, state.freeFifo, state.epochWrapBlocked,
                      parts.slot);
@@ -803,6 +842,41 @@ CompletionTable::applyStatsDelta(const CommitStatsDelta &delta)
     stats.staleTokenRejects += delta.staleTokenRejects;
     stats.terrMirrorEvents += delta.terrMirrorEvents;
     stats.terrMirrorSuppressed += delta.terrMirrorSuppressed;
+    if (sharedStats != nullptr) {
+        for (const auto &entry : delta.tokenTransitions) {
+            sharedStats->recordTokenLifecycle(entry.first, entry.second);
+        }
+        for (const auto &entry : delta.tokenVisLatencies) {
+            sharedStats->recordTokenLifecycle(
+                entry.first, LpuTokenTransition::VisDone, entry.second);
+        }
+        for (auto module : delta.asyncFaults) {
+            sharedStats->recordAsyncFault(module);
+        }
+        sharedStats->o3.tokenStaleEpochReject += delta.staleTokenRejects;
+        sharedStats->o3.tqueryBusy += delta.queryBusy;
+        sharedStats->o3.tqueryTerminalObserve +=
+            delta.queryDoneOk + delta.queryDoneErr;
+    }
+}
+
+LpuAsyncFaultModule
+CompletionTable::asyncModuleForEngine(CompletionEngine engine) const
+{
+    switch (engine) {
+      case CompletionEngine::Dma:
+        return LpuAsyncFaultModule::Dma;
+      case CompletionEngine::Tcp:
+        return LpuAsyncFaultModule::Tcp;
+      case CompletionEngine::Mma:
+        return LpuAsyncFaultModule::Mma;
+      case CompletionEngine::Ldst:
+        return LpuAsyncFaultModule::Ldst;
+      case CompletionEngine::Invalid:
+      case CompletionEngine::Other:
+        return LpuAsyncFaultModule::Completion;
+    }
+    return LpuAsyncFaultModule::Completion;
 }
 
 CompletionReserveResp
@@ -901,7 +975,7 @@ CompletionTable::commitAccept(const CompletionCommitAcceptReq &req)
         applyAbortIntent(state, intent);
     }
     for (const auto &intent : pendingCommit.commitIntents) {
-        applyCommitIntent(state, intent);
+        applyCommitIntent(state, intent, false);
     }
 
     if (!req.downstreamReservationsCommitted ||
@@ -1157,7 +1231,7 @@ CompletionTable::tryRecycleObserved(const Token &token)
     ensureCommitBundle();
     auto state = buildWorkingState();
     for (const auto &intent : pendingCommit.observeIntents) {
-        applyObserveIntent(state, intent);
+        applyObserveIntent(state, intent, false);
     }
 
     auto *slot = findSlot(state.slots, token);
@@ -1233,11 +1307,11 @@ CompletionTable::commitTick()
         applyAbortIntent(state, intent);
     }
     for (const auto &intent : pendingCommit.commitIntents) {
-        applyCommitIntent(state, intent);
+        applyCommitIntent(state, intent, true);
     }
     applyUpdateIntents(state, true);
     for (const auto &intent : pendingCommit.observeIntents) {
-        applyObserveIntent(state, intent);
+        applyObserveIntent(state, intent, true);
     }
     for (uint16_t slot_index = 1; slot_index < state.slots.size();
          ++slot_index) {
@@ -1252,7 +1326,7 @@ CompletionTable::commitTick()
         }
     }
     for (const auto &intent : pendingCommit.recycleIntents) {
-        applyRecycleIntent(state, intent);
+        applyRecycleIntent(state, intent, true);
     }
     slots = state.slots;
     freeFifo = state.freeFifo;

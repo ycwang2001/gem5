@@ -9,6 +9,7 @@
 #include "base/statistics.hh"
 #include "lpu/common/LpuClockedModule.hh"
 #include "lpu/common/LpuTypes.hh"
+#include "lpu/common/lpu_stats.hh"
 #include "lpu/state/token.hh"
 
 namespace gem5::lpu
@@ -223,6 +224,7 @@ class CompletionTable : public LpuClockedModule
     CompletionWaitResp wait(const CompletionWaitReq &req);
     CompletionRecycleResp tryRecycleObserved(const Token &token);
     CompletionTokenSnapshot peekToken(const Token &token) const;
+    void setSharedStats(LpuStatsRoot *stats_root);
     bool hasPendingCommit() const;
     bool hasSerializableLiveState() const;
     bool hasTerrMirrorEventForThread(ThreadID tid) const;
@@ -292,6 +294,9 @@ class CompletionTable : public LpuClockedModule
         uint64_t staleTokenRejects = 0;
         uint64_t terrMirrorEvents = 0;
         uint64_t terrMirrorSuppressed = 0;
+        std::vector<std::pair<Token, LpuTokenTransition>> tokenTransitions;
+        std::vector<std::pair<Token, Tick>> tokenVisLatencies;
+        std::vector<LpuAsyncFaultModule> asyncFaults;
     };
 
     struct ReserveIntent
@@ -408,14 +413,15 @@ class CompletionTable : public LpuClockedModule
     void applyAbortIntent(
         WorkingState &state, const AbortAcceptIntent &intent);
     void applyCommitIntent(
-        WorkingState &state, const CommitAcceptIntent &intent) const;
+        WorkingState &state, const CommitAcceptIntent &intent,
+        bool count_stats);
     void applyUpdateIntents(WorkingState &state, bool count_stats);
     void applyUpdateIntent(
         WorkingState &state, const UpdateIntent &intent, bool count_stats);
     void applyObserveIntent(
-        WorkingState &state, const ObserveIntent &intent);
+        WorkingState &state, const ObserveIntent &intent, bool count_stats);
     void applyRecycleIntent(
-        WorkingState &state, const RecycleIntent &intent);
+        WorkingState &state, const RecycleIntent &intent, bool count_stats);
     bool terrStickyForTid(
         const WorkingState &state, ThreadID tid) const;
     void setTerrStickyForTid(
@@ -427,6 +433,7 @@ class CompletionTable : public LpuClockedModule
     bool hasPendingObserve(Token token) const;
     bool hasPendingRecycle(Token token) const;
     void applyStatsDelta(const CommitStatsDelta &delta);
+    LpuAsyncFaultModule asyncModuleForEngine(CompletionEngine engine) const;
     void rebuildFreeFifo();
     bool canApplyUpdate(
         const CompletionSlot &slot, const CompletionUpdateReq &req) const;
@@ -471,6 +478,7 @@ class CompletionTable : public LpuClockedModule
     bool epochWrapBlocked = false;
     CommitBundle pendingCommit;
     CompletionStats stats;
+    LpuStatsRoot *sharedStats = nullptr;
 };
 
 } // namespace gem5::lpu

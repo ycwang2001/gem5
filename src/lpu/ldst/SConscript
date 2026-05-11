@@ -12,6 +12,8 @@ GTest('ldst_engine.test', 'ldst_engine.test.cc',
       '../state/reg_group_scoreboard.cc',
       '../state/completion_table.cc',
       '../common/LpuClockedModule.cc',
+      '../common/lpu_stats.cc', '../common/lpu_trace.cc',
       '../../base/statistics.cc',
       '../../base/stats/group.cc', '../../base/stats/info.cc',
+      '../../base/stats/storage.cc',
       with_tag('gem5 serialize'))

@@ -7,6 +7,15 @@ Source('taddr_table.cc')
 Source('range_scoreboard.cc')
 Source('reg_group_scoreboard.cc')
 
+GTest('completion_table.test', 'completion_table.test.cc',
+      'completion_table.cc',
+      '../common/LpuClockedModule.cc',
+      '../common/lpu_stats.cc', '../common/lpu_trace.cc',
+      '../../base/statistics.cc',
+      '../../base/stats/group.cc', '../../base/stats/info.cc',
+      '../../base/stats/storage.cc',
+      with_tag('gem5 serialize'))
+
 GTest('range_scoreboard.test', 'range_scoreboard.test.cc',
       'range_scoreboard.cc',
       '../common/LpuClockedModule.cc',

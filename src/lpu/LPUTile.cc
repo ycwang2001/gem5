@@ -121,6 +121,7 @@ LPUTile::LPUTile(const Params &p)
       stats(this)
 {
     validateParams(p);
+    completionTable->setSharedStats(&stats);
     gmemRequestorId = system->getRequestorId(this, gmemRequestorName);
     dmaEngine = std::make_unique<DmaEngine>(
         name() + ".dma", *smemSubsystem, *completionTable, gmemRequestorId,
