@@ -1,5 +1,8 @@
 #include <gtest/gtest.h>
 
+#include <fstream>
+
+#include "base/gtest/serialization_fixture.hh"
 #include "base/statistics.hh"
 #include "lpu/sched/TensorScheduler.hh"
 #include "sim/root.hh"
@@ -13,6 +16,10 @@ Root *Root::_root = nullptr;
 
 namespace gem5::lpu
 {
+
+class TensorSchedulerSerializationTest : public SerializationFixture
+{
+};
 
 namespace
 {
@@ -260,6 +267,73 @@ TEST(TensorSchedulerTest, SchedulerReplayReasonPassthrough)
     ASSERT_TRUE(replayed.valid);
     EXPECT_EQ(replayed.grantClass, GrantClass::TcpIssue);
     EXPECT_EQ(replayed.attemptId, grant.attemptId);
+}
+
+TEST_F(TensorSchedulerSerializationTest, CheckpointRestoresQueueAndReplay)
+{
+    statistics::Group source_stats{nullptr};
+    TensorScheduler scheduler{"sched_checkpoint_source", 4, 4, 4, 4,
+                              &source_stats};
+    auto dma = uop(token(CompletionEngine::Dma, 6),
+                   TensorUopClass::Dma, GrantClass::DmaIssue);
+    dma.sourceRanges = 0x1234;
+    dma.destRanges = 0x5678;
+    dma.regGroups = 0x9;
+    commitAndPublish(scheduler, dma);
+
+    auto grant = scheduler.grantsForThisCycle();
+    ASSERT_TRUE(grant.valid);
+    ASSERT_EQ(grant.grantClass, GrantClass::DmaIssue);
+
+    ReplayEvent replay;
+    replay.header.sourceModule = "TensorSchedulerTest";
+    replay.attemptId = grant.attemptId;
+    replay.token = grant.token;
+    replay.grantClass = grant.grantClass;
+    replay.reason = SchedulerBlockReason::SmemBankCredit;
+    replay.debugId = grant.debugId;
+    scheduler.reportReplay(replay);
+    scheduler.commitTick();
+
+    ASSERT_EQ(scheduler.queueDepth(TensorUopClass::Dma), 1);
+    ASSERT_EQ(scheduler.replayDepth(GrantClass::DmaIssue), 1);
+    ASSERT_TRUE(scheduler.hasSerializableLiveState());
+    ASSERT_EQ(scheduler.drain(), DrainState::Drained);
+    const auto digest_before = scheduler.stateDigest();
+
+    {
+        std::ofstream cp(getCptPath());
+        Serializable::ScopedCheckpointSection scs(cp, "TensorScheduler");
+        scheduler.serialize(cp);
+    }
+
+    statistics::Group restored_stats{nullptr};
+    TensorScheduler restored{"sched_checkpoint_restored", 4, 4, 4, 4,
+                             &restored_stats};
+    {
+        CheckpointIn cp(getDirName());
+        Serializable::ScopedCheckpointSection scs(cp, "TensorScheduler");
+        restored.unserialize(cp);
+    }
+
+    EXPECT_EQ(restored.stateDigest(), digest_before);
+    EXPECT_EQ(restored.queueDepth(TensorUopClass::Dma), 1);
+    EXPECT_EQ(restored.replayDepth(GrantClass::DmaIssue), 1);
+    EXPECT_TRUE(restored.hasSerializableLiveState());
+    EXPECT_EQ(restored.drain(), DrainState::Drained);
+
+    auto replayed = restored.grantsForThisCycle();
+    ASSERT_TRUE(replayed.valid);
+    EXPECT_EQ(replayed.grantClass, GrantClass::DmaIssue);
+    EXPECT_EQ(replayed.attemptId, grant.attemptId);
+    EXPECT_EQ(replayed.token.bits, grant.token.bits);
+    EXPECT_EQ(replayed.debugId.tokenBits, grant.token.bits);
+
+    acceptGrant(restored, replayed);
+
+    EXPECT_EQ(restored.queueDepth(TensorUopClass::Dma), 0);
+    EXPECT_EQ(restored.replayDepth(GrantClass::DmaIssue), 0);
+    EXPECT_FALSE(restored.hasSerializableLiveState());
 }
 
 } // namespace gem5::lpu
