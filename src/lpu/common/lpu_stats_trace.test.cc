@@ -351,6 +351,7 @@ TEST(LpuTraceSinkTest, RequiredEventsHaveSchemaFields)
         "token_vis_done",
         "token_done_err",
         "token_observed",
+        "token_reusable",
         "sram_accept",
         "sram_replay",
         "sram_stall",
