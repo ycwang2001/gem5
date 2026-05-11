@@ -1,5 +1,8 @@
 #include <gtest/gtest.h>
 
+#include <fstream>
+
+#include "base/gtest/serialization_fixture.hh"
 #include "base/statistics.hh"
 #include "lpu/common/lpu_stats.hh"
 #include "lpu/common/lpu_trace.hh"
@@ -14,6 +17,10 @@ Root *Root::_root = nullptr;
 
 namespace gem5::lpu
 {
+
+class LpuTraceSinkSerializationTest : public SerializationFixture
+{
+};
 
 namespace
 {
@@ -401,6 +408,91 @@ TEST(LpuTraceSinkTest, NonBlockingDropAndConfigScrub)
 
     EXPECT_TRUE(sink.flush());
     EXPECT_EQ(sink.drain(), DrainState::Drained);
+}
+
+TEST(LpuTraceSinkTest, CheckpointDrainFlushesNonSerializedRecords)
+{
+    auto config = makeLpuTraceConfig(true, "jsonl", true, false, 2);
+    LpuTraceSink sink{config};
+
+    auto resp = sink.emitTrace(traceRecord());
+    ASSERT_EQ(resp.status, LpuStatus::DoneOk);
+    ASSERT_EQ(sink.queuedRecords(), 1);
+    ASSERT_EQ(sink.drain(), DrainState::Draining);
+
+    EXPECT_TRUE(sink.flushForCheckpointDrain());
+
+    EXPECT_EQ(sink.queuedRecords(), 0);
+    EXPECT_EQ(sink.drain(), DrainState::Drained);
+    EXPECT_EQ(sink.emitted(), 1);
+    EXPECT_EQ(sink.nextSeq(), 1);
+}
+
+TEST(LpuTraceSinkTest, CheckpointDrainPreservesSerializedRecords)
+{
+    auto config = makeLpuTraceConfig(true, "jsonl", true, false, 2);
+    config.serializeQueuedTraceRecords = true;
+    LpuTraceSink sink{config};
+
+    auto resp = sink.emitTrace(traceRecord());
+    ASSERT_EQ(resp.status, LpuStatus::DoneOk);
+    ASSERT_EQ(sink.queuedRecords(), 1);
+
+    EXPECT_TRUE(sink.flushForCheckpointDrain());
+
+    EXPECT_EQ(sink.queuedRecords(), 1);
+    EXPECT_EQ(sink.drain(), DrainState::Drained);
+    expectTraceEvent(sink.queuedRecord(0), "token_allocated");
+}
+
+TEST_F(LpuTraceSinkSerializationTest, CheckpointRestoresQueuedRecords)
+{
+    auto config = makeLpuTraceConfig(true, "jsonl", true, false, 4);
+    config.serializeQueuedTraceRecords = true;
+    LpuTraceSink sink{config};
+
+    auto first = traceRecord();
+    first.event.event = "token_allocated";
+    first.event.token.bits = 0x123;
+    first.event.epoch = 7;
+    first.event.queueDepth = 2;
+    auto second = traceRecord();
+    second.event.event = "async_fault";
+    second.event.status = LpuStatus::DoneErr;
+    second.event.error = LpuErrorCode::AsyncRuntimeFault;
+    second.event.payloadBytes = 64;
+
+    ASSERT_EQ(sink.emitTrace(first).status, LpuStatus::DoneOk);
+    ASSERT_EQ(sink.emitTrace(second).status, LpuStatus::DoneOk);
+    ASSERT_EQ(sink.queuedRecords(), 2);
+    ASSERT_EQ(sink.drain(), DrainState::Drained);
+
+    {
+        std::ofstream cp(getCptPath());
+        Serializable::ScopedCheckpointSection scs(cp, "Trace");
+        sink.serialize(cp);
+    }
+
+    LpuTraceSink restored{config};
+    {
+        CheckpointIn cp(getDirName());
+        Serializable::ScopedCheckpointSection scs(cp, "Trace");
+        restored.unserialize(cp);
+    }
+
+    EXPECT_EQ(restored.nextSeq(), 2);
+    EXPECT_EQ(restored.emitted(), 2);
+    EXPECT_EQ(restored.dropped(), 0);
+    ASSERT_EQ(restored.queuedRecords(), 2);
+    EXPECT_EQ(restored.drain(), DrainState::Drained);
+    expectTraceEvent(restored.queuedRecord(0), "token_allocated");
+    expectTraceEvent(restored.queuedRecord(1), "async_fault");
+    EXPECT_EQ(restored.queuedRecord(0).event.token.bits, 0x123);
+    EXPECT_EQ(restored.queuedRecord(0).event.epoch, 7);
+    EXPECT_EQ(restored.queuedRecord(0).event.queueDepth, 2);
+    EXPECT_EQ(restored.queuedRecord(1).event.error,
+              LpuErrorCode::AsyncRuntimeFault);
+    EXPECT_EQ(restored.queuedRecord(1).event.payloadBytes, 64);
 }
 
 TEST(LpuTraceSinkTest, RejectsMissingRequiredFields)

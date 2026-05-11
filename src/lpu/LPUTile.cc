@@ -316,8 +316,9 @@ LPUTile::drain()
         DPRINTF(LpuDrain, "LPUTile drain waits on TensorScheduler\n");
         return DrainState::Draining;
     }
+    traceSink->flushForCheckpointDrain();
     if (traceSink->drain() != DrainState::Drained) {
-        DPRINTF(LpuDrain, "LPUTile drain waits on trace sink\n");
+        DPRINTF(LpuDrain, "LPUTile drain waits on serializable trace sink\n");
         return DrainState::Draining;
     }
     DPRINTF(LpuDrain, "LPUTile drained\n");

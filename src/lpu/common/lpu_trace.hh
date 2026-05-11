@@ -79,6 +79,7 @@ class LpuTraceSink : public Serializable
 
     LpuTraceSinkResp emitTrace(const LpuTraceRecord &record);
     bool flush();
+    bool flushForCheckpointDrain();
     DrainState drain() const;
     bool hasQueuedRecords() const;
 
@@ -94,8 +95,19 @@ class LpuTraceSink : public Serializable
     void unserialize(CheckpointIn &cp) override;
 
   private:
+    struct RestoredStringStorage
+    {
+        std::string module;
+        std::string event;
+        std::string sourceModule;
+        std::string destModule;
+        std::string copyMovePolicy;
+    };
+
     bool validateRecord(const LpuTraceRecord &record) const;
     void accountDroppedRecord(LpuTraceSinkResp &resp);
+    void bindRestoredStrings(LpuTraceRecord &record,
+                             RestoredStringStorage &strings);
 
     LpuTraceConfig config;
     uint64_t nextTraceSeq = 0;
@@ -104,6 +116,7 @@ class LpuTraceSink : public Serializable
     uint64_t csvDropped = 0;
     uint64_t jsonDropped = 0;
     std::deque<LpuTraceRecord> queue;
+    std::deque<RestoredStringStorage> restoredStrings;
 };
 
 LpuTraceConfig makeLpuTraceConfig(
