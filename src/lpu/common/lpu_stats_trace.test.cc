@@ -142,6 +142,34 @@ TEST(LpuStatsRootTest, TokenLifecycleEmitsTrace)
     EXPECT_EQ(stats.trace.recordsDropped.value(), 0);
 }
 
+TEST(LpuStatsRootTest, AsyncFaultEmitsTrace)
+{
+    statistics::Group stats_parent{nullptr};
+    LpuStatsRoot stats{&stats_parent};
+    LpuTraceSink trace_sink{
+        makeLpuTraceConfig(true, "jsonl", true, false, 4)};
+    stats.setTraceSink(&trace_sink);
+
+    DebugId debug_id;
+    debug_id.tid = 0;
+    debug_id.seqNum = 8;
+    const Token token{encodeToken(
+        TokenBits{CompletionEngine::Dma, 4, 1, 0, 0})};
+
+    stats.recordAsyncFault(
+        LpuAsyncFaultModule::Dma, token, debug_id, 55,
+        LpuErrorCode::AsyncRuntimeFault);
+
+    EXPECT_EQ(stats.asyncFaultsByModule[
+                  static_cast<unsigned>(LpuAsyncFaultModule::Dma)].value(),
+              1);
+    EXPECT_EQ(stats.o3.asyncFaultsNoSquash.value(), 1);
+    EXPECT_EQ(trace_sink.emitted(), 1);
+    EXPECT_EQ(trace_sink.dropped(), 0);
+    EXPECT_EQ(stats.trace.recordsEmitted.value(), 1);
+    EXPECT_EQ(stats.trace.recordsDropped.value(), 0);
+}
+
 TEST(LpuTraceSinkTest, NonBlockingDropAndConfigScrub)
 {
     auto config = makeLpuTraceConfig(true, "jsonl", false, false, 1);

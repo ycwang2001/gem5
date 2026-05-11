@@ -294,6 +294,15 @@ class CompletionTable : public LpuClockedModule
             LpuErrorCode error = LpuErrorCode::None;
         };
 
+        struct AsyncFaultStat
+        {
+            LpuAsyncFaultModule module = LpuAsyncFaultModule::Completion;
+            Token token;
+            DebugId debugId;
+            Tick cycle = 0;
+            LpuErrorCode error = LpuErrorCode::AsyncRuntimeFault;
+        };
+
         uint64_t reserveAccepted = 0;
         uint64_t tokensCommitted = 0;
         uint64_t aborts = 0;
@@ -305,7 +314,7 @@ class CompletionTable : public LpuClockedModule
         uint64_t terrMirrorEvents = 0;
         uint64_t terrMirrorSuppressed = 0;
         std::vector<TokenLifecycleStat> tokenLifecycle;
-        std::vector<LpuAsyncFaultModule> asyncFaults;
+        std::vector<AsyncFaultStat> asyncFaults;
     };
 
     struct ReserveIntent

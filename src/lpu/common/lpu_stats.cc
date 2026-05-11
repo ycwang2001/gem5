@@ -46,6 +46,26 @@ tokenTraceStatus(LpuTokenTransition transition, LpuErrorCode error)
     return LpuStatus::DoneOk;
 }
 
+const char *
+asyncFaultModuleName(LpuAsyncFaultModule module)
+{
+    switch (module) {
+      case LpuAsyncFaultModule::Dma:
+        return "DmaEngine";
+      case LpuAsyncFaultModule::Tcp:
+        return "TcpEngine";
+      case LpuAsyncFaultModule::Ldst:
+        return "LdstEngine";
+      case LpuAsyncFaultModule::Mma:
+        return "MmaEngine";
+      case LpuAsyncFaultModule::Completion:
+        return "CompletionTable";
+      case LpuAsyncFaultModule::NumModules:
+        break;
+    }
+    return "CompletionTable";
+}
+
 void
 initDirectionVector(statistics::Vector &stat)
 {
@@ -467,13 +487,40 @@ LpuStatsRoot::recordM64ActiveStart(Tick cycle, LpuM64SlipReason slip)
 }
 
 void
-LpuStatsRoot::recordAsyncFault(LpuAsyncFaultModule module)
+LpuStatsRoot::recordAsyncFault(
+    LpuAsyncFaultModule module, Token token_bits, DebugId debug_id,
+    Tick cycle, LpuErrorCode error)
 {
     const unsigned index = static_cast<unsigned>(module);
     if (index < static_cast<unsigned>(LpuAsyncFaultModule::NumModules)) {
         ++asyncFaultsByModule[index];
     }
     ++o3.asyncFaultsNoSquash;
+    if (traceSink != nullptr) {
+        debug_id.tokenBits = token_bits.bits;
+        LpuTraceRecord record;
+        record.event.header.sourceModule = "CompletionTable";
+        record.event.header.destModule = "LpuTraceSink";
+        record.event.header.lifetime = PayloadLifetime::EvaluateOnly;
+        record.event.header.ownership = PayloadOwnership::CopiedBytes;
+        record.event.header.copyMovePolicy = "async-fault-trace";
+        record.event.header.tid = debug_id.tid;
+        record.event.header.seqNum = debug_id.seqNum;
+        record.event.header.debugId = debug_id;
+        record.event.cycle = cycle;
+        record.event.module = asyncFaultModuleName(module);
+        record.event.event = "async_fault";
+        record.event.tid = debug_id.tid;
+        record.event.seqNum = debug_id.seqNum;
+        record.event.debugId = debug_id;
+        record.event.token = token_bits;
+        record.event.epoch = decodeToken(token_bits).epoch;
+        record.event.status = LpuStatus::DoneErr;
+        record.event.error = error == LpuErrorCode::None ?
+            LpuErrorCode::AsyncRuntimeFault : error;
+        const auto resp = traceSink->emitTrace(record);
+        recordTraceResult(resp);
+    }
 }
 
 void

@@ -213,7 +213,10 @@ struct LpuStatsRoot
     void recordMmaMicrotileIssue();
     void recordM64ActiveStart(
         Tick cycle, LpuM64SlipReason slip = LpuM64SlipReason::None);
-    void recordAsyncFault(LpuAsyncFaultModule module);
+    void recordAsyncFault(
+        LpuAsyncFaultModule module, Token token = {}, DebugId debug_id = {},
+        Tick cycle = 0,
+        LpuErrorCode error = LpuErrorCode::AsyncRuntimeFault);
     void recordTraceResult(const LpuTraceSinkResp &resp);
 
     LpuO3Stats o3;

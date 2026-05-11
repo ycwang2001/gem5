@@ -492,7 +492,8 @@ CompletionTable::applyUpdateIntent(
                 {intent.req.token, LpuTokenTransition::DoneErr, 0,
                  slot->debugId, slot->visDoneTick, slot->errcode});
             pendingCommit.stats.asyncFaults.push_back(
-                asyncModuleForEngine(slot->engine));
+                {asyncModuleForEngine(slot->engine), intent.req.token,
+                 slot->debugId, slot->visDoneTick, slot->errcode});
         }
         const ThreadID owner_tid = slot->robKey.tid;
         if (terrStickyForTid(state, owner_tid)) {
@@ -858,8 +859,10 @@ CompletionTable::applyStatsDelta(const CommitStatsDelta &delta)
                 entry.token, entry.transition, entry.latency, entry.debugId,
                 entry.cycle, entry.error);
         }
-        for (auto module : delta.asyncFaults) {
-            sharedStats->recordAsyncFault(module);
+        for (const auto &fault : delta.asyncFaults) {
+            sharedStats->recordAsyncFault(
+                fault.module, fault.token, fault.debugId, fault.cycle,
+                fault.error);
         }
         sharedStats->o3.tokenStaleEpochReject += delta.staleTokenRejects;
         sharedStats->o3.tqueryBusy += delta.queryBusy;
