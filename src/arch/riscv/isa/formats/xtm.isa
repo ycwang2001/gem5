@@ -28,3 +28,23 @@ def format Xtm(src_regs, writes_rd, vector_like=False) {{
         "true" if vector_like else "false",
     )
 }};
+
+def format XtmVectorSfu(code, *flags) {{
+    op_class = flags[0] if flags else "SimdFloatMiscOp"
+    mnemonic = {
+        "xtm_xvexp": "xtm_xvexp",
+        "xtm_xvrcp": "xtm_xvrcp",
+    }[name]
+    op_expr = "std::exp(src)" if name == "xtm_xvexp" else "1.0f / src"
+    decode_block = '''
+    if (machInst.vtype8.vsew != 0b010) {
+        return new VectorNopMicroInst(
+            machInst,
+            std::make_shared<IllegalInstFault>(
+                "xtm vector SFU requires SEW=32", machInst));
+    }
+    return new XtmVectorSfuInst(machInst, "%s", %s, [](float src) {
+        return %s;
+    });
+    ''' % (mnemonic, op_class, op_expr)
+}};

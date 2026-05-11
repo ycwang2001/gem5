@@ -29,9 +29,11 @@
 #ifndef __ARCH_RISCV_INSTS_XTM_HH__
 #define __ARCH_RISCV_INSTS_XTM_HH__
 
+#include <functional>
 #include <string>
 
 #include "arch/riscv/insts/static_inst.hh"
+#include "arch/riscv/insts/vector.hh"
 #include "cpu/static_inst.hh"
 #include "lpu/Xtm.hh"
 
@@ -65,6 +67,33 @@ class XtmInst : public RiscvStaticInst
     bool reservedFieldsValid() const { return xtmReservedFieldsValid; }
     RegVal rdArch() const { return machInst.rd; }
     ExtMachInst rawMachInst() const { return machInst; }
+};
+
+class XtmVectorSfuInst : public VectorNonSplitInst
+{
+  public:
+    using UnaryFunc = std::function<float(float)>;
+
+  private:
+    static constexpr unsigned MaxGroupRegs = 8;
+
+    RegId srcRegIdxArr[MaxGroupRegs * 2 + 1];
+    RegId destRegIdxArr[MaxGroupRegs];
+    UnaryFunc unaryFunc;
+    uint32_t groupRegs;
+    uint32_t elemsPerReg;
+    uint32_t oldDstBaseIdx = 0;
+    uint32_t maskSrcIdx = 0;
+
+  public:
+    XtmVectorSfuInst(
+        ExtMachInst machInst, const char *mnemonic, OpClass opClass,
+        UnaryFunc func);
+
+    Fault execute(ExecContext *, trace::InstRecord *) const override;
+
+    std::string generateDisassembly(
+        Addr pc, const loader::SymbolTable *symtab) const override;
 };
 
 } // namespace gem5::RiscvISA

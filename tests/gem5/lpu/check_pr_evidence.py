@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import argparse
+import json
 from pathlib import Path
 import re
 import sys
@@ -159,7 +160,8 @@ CLAIM_RE = re.compile(
 
 NEGATED_CLAIM_RE = re.compile(
     r"("
-    r"\b(do(?:es)?\s+not|did\s+not|without|unimplemented|stub)\b"
+    r"\b(do(?:es)?\s+not|did\s+not|can(?:not|'t)|without|"
+    r"unimplemented|stub)\b"
     r".{0,40}\b(implement|implemented|support|supported|execute|executed|"
     r"handle|handled|complete|completed|validate|validated)\b"
     r"|"
@@ -665,6 +667,282 @@ def validate_xtm_docs(repo_root: Path, failures) -> None:
             relative_to(repo_root.parent, summary),
             "delivery summary does not record the encoding authority repair",
         )
+
+
+def _load_json_evidence(repo_root: Path, failures, rel_path: str):
+    path = require_file(repo_root, failures, rel_path)
+    if not path:
+        return None
+    try:
+        return json.loads(read_text(path))
+    except json.JSONDecodeError as exc:
+        add_failure(
+            failures,
+            "json-parse",
+            rel_path,
+            f"invalid JSON: {exc}",
+            line=exc.lineno,
+        )
+        return None
+
+
+def _rvv_source_mnemonics(repo_root: Path, failures, rel_sources) -> set[str]:
+    macro_to_mnemonic = {
+        "VSETVLI_M2": "vsetvli",
+        "VSETVLI_M1": "vsetvli",
+        "VLE32": "vle32.v",
+        "VSE32": "vse32.v",
+        "VFADD": "vfadd.vv",
+        "VFSUB": "vfsub.vv",
+        "VFMUL": "vfmul.vv",
+        "VFMAX": "vfmax.vv",
+        "VFREDMAX": "vfredmax.vs",
+        "VFREDUSUM": "vfredusum.vs",
+        "XVEXP": "xtm_xvexp",
+        "XVRCP": "xtm_xvrcp",
+    }
+    direct_pattern = re.compile(
+        r"\b(vsetvli|vsetvl|vsetivli|vle\d+\.v|vse\d+\.v|"
+        r"vf[a-z0-9]+\.v[sv]|vfred[a-z0-9]+\.vs)\b"
+    )
+    macro_pattern = re.compile(r"\b([A-Z][A-Z0-9_]*)\s*\(")
+
+    found = set()
+    for rel_path in rel_sources:
+        path = repo_root.parent / rel_path
+        if not path.is_file():
+            add_failure(
+                failures,
+                "missing-file",
+                rel_path,
+                "required RVV audit source missing",
+            )
+            continue
+        text = read_text(path)
+        found.update(match.group(1) for match in direct_pattern.finditer(text))
+        for match in macro_pattern.finditer(text):
+            mnemonic = macro_to_mnemonic.get(match.group(1))
+            if mnemonic is not None:
+                found.add(mnemonic)
+    return found
+
+
+def validate_pr14_rvv_audit(repo_root: Path, failures) -> None:
+    manifest_rel = "tests/gem5/lpu/manifests/rvv_opcode_audit.json"
+    manifest = _load_json_evidence(repo_root, failures, manifest_rel)
+    if manifest is None:
+        return
+
+    rel_sources = manifest.get("sourceFiles", [])
+    if not isinstance(rel_sources, list) or not rel_sources:
+        add_failure(
+            failures,
+            "pr14-evidence",
+            manifest_rel,
+            "missing non-empty sourceFiles list",
+        )
+        rel_sources = []
+    for rel_path in rel_sources:
+        require_file(repo_root.parent, failures, rel_path)
+
+    rows = manifest.get("rows", [])
+    if not isinstance(rows, list) or not rows:
+        add_failure(
+            failures,
+            "pr14-evidence",
+            manifest_rel,
+            "missing non-empty rows list",
+        )
+        return
+
+    row_by_mnemonic = {}
+    required_by_class = {
+        "Config": False,
+        "FP": False,
+        "LoadStore": False,
+        "Reduction": False,
+        "CustomSfu": False,
+    }
+    allowed_classes = set(required_by_class)
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict):
+            add_failure(
+                failures,
+                "pr14-evidence",
+                manifest_rel,
+                f"row {index} is not an object",
+            )
+            continue
+        mnemonic = row.get("mnemonic")
+        if not isinstance(mnemonic, str) or not mnemonic:
+            add_failure(
+                failures,
+                "pr14-evidence",
+                manifest_rel,
+                f"row {index} missing mnemonic",
+            )
+            continue
+        if mnemonic in row_by_mnemonic:
+            add_failure(
+                failures,
+                "pr14-evidence",
+                manifest_rel,
+                f"duplicate mnemonic {mnemonic}",
+            )
+        row_by_mnemonic[mnemonic] = row
+
+        fu_class = row.get("fuClass")
+        if fu_class not in allowed_classes:
+            add_failure(
+                failures,
+                "pr14-evidence",
+                manifest_rel,
+                f"{mnemonic} has invalid fuClass {fu_class!r}",
+            )
+        elif bool(row.get("requiredForGemm")) or bool(
+            row.get("requiredForFlashAttention")
+        ):
+            required_by_class[fu_class] = True
+
+        for field in (
+            "encodingMask",
+            "decodeImplemented",
+            "executeImplemented",
+            "maskTailImplemented",
+            "memoryImplemented",
+            "complianceTest",
+        ):
+            if field not in row:
+                add_failure(
+                    failures,
+                    "pr14-evidence",
+                    manifest_rel,
+                    f"{mnemonic} missing field {field}",
+                )
+
+        if row.get("encodingMask") in ("", None):
+            add_failure(
+                failures,
+                "pr14-evidence",
+                manifest_rel,
+                f"{mnemonic} missing encodingMask",
+            )
+        if not row.get("decodeImplemented"):
+            add_failure(
+                failures,
+                "pr14-evidence",
+                manifest_rel,
+                f"{mnemonic} missing decode implementation",
+            )
+        if not row.get("executeImplemented"):
+            add_failure(
+                failures,
+                "pr14-evidence",
+                manifest_rel,
+                f"{mnemonic} missing execute implementation",
+            )
+        if fu_class == "LoadStore" and not row.get("memoryImplemented"):
+            add_failure(
+                failures,
+                "pr14-evidence",
+                manifest_rel,
+                f"{mnemonic} missing memory implementation",
+            )
+        if fu_class != "Config" and not row.get("maskTailImplemented"):
+            add_failure(
+                failures,
+                "pr14-evidence",
+                manifest_rel,
+                f"{mnemonic} missing mask/tail implementation",
+            )
+        if not row.get("complianceTest"):
+            add_failure(
+                failures,
+                "pr14-evidence",
+                manifest_rel,
+                f"{mnemonic} missing compliance test name",
+            )
+
+    for fu_class, present in required_by_class.items():
+        if not present:
+            add_failure(
+                failures,
+                "pr14-evidence",
+                manifest_rel,
+                f"missing required audited FU class {fu_class}",
+            )
+
+    source_mnemonics = _rvv_source_mnemonics(
+        repo_root, failures, rel_sources)
+    for mnemonic in sorted(source_mnemonics - set(row_by_mnemonic)):
+        add_failure(
+            failures,
+            "pr14-evidence",
+            manifest_rel,
+            f"source RVV mnemonic {mnemonic} missing from audit manifest",
+        )
+
+    decoder = repo_root / "src" / "arch" / "riscv" / "isa" / "decoder.isa"
+    if decoder.is_file():
+        decoder_text = read_text(decoder)
+        for marker in (
+            "XtmVectorSfu::xtm_xvexp",
+            "XtmVectorSfu::xtm_xvrcp",
+            "SimdFloatMiscOp",
+            "SimdFloatDivOp",
+        ):
+            if marker not in decoder_text:
+                add_failure(
+                    failures,
+                    "pr14-evidence",
+                    "src/arch/riscv/isa/decoder.isa",
+                    f"missing custom vector SFU decoder marker {marker}",
+                )
+
+    xtm_formats = (
+        repo_root / "src" / "arch" / "riscv" / "isa" / "formats" / "xtm.isa"
+    )
+    if xtm_formats.is_file():
+        text = read_text(xtm_formats)
+        for marker in (
+            "def format XtmVectorSfu",
+            "XtmVectorSfuInst",
+            "xtm vector SFU requires SEW=32",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr14-evidence",
+                    "src/arch/riscv/isa/formats/xtm.isa",
+                    f"missing custom vector SFU format marker {marker}",
+                )
+
+    xtm_hh = repo_root / "src" / "arch" / "riscv" / "insts" / "xtm.hh"
+    if xtm_hh.is_file() and "class XtmVectorSfuInst" not in read_text(xtm_hh):
+        add_failure(
+            failures,
+            "pr14-evidence",
+            "src/arch/riscv/insts/xtm.hh",
+            "missing XtmVectorSfuInst declaration",
+        )
+    xtm_cc = repo_root / "src" / "arch" / "riscv" / "insts" / "xtm.cc"
+    if xtm_cc.is_file():
+        text = read_text(xtm_cc)
+        for marker in (
+            "XtmVectorSfuInst::execute",
+            "updateVPUStatus",
+            "vtype_regs_per_group",
+            "vecRegClass[machInst.vs1 + reg]",
+            "elem_mask",
+            "xc->setRegOperand",
+        ):
+            if marker not in text:
+                add_failure(
+                    failures,
+                    "pr14-evidence",
+                    "src/arch/riscv/insts/xtm.cc",
+                    f"missing custom vector SFU execute marker {marker}",
+                )
 
 
 def validate_pr1_xtm_bridge(repo_root: Path, failures) -> None:
@@ -1498,8 +1776,8 @@ def validate_pr2_completion_table(repo_root: Path, failures) -> None:
             "T5 commits typed TCP queue accept bundle",
             "pendingTcpPublishes.push_back",
             "completionTable.peekToken",
-            "freeTcpQueueSlots.pop_front",
-            "freeTcpQueueSlots.push_back",
+            "scheduler.reserveQueue",
+            "scheduler.releaseAfterTokenPublish",
             "releaseTcpQueueReservation",
             "pendingTcpPublishes.erase",
             "TensorFrontEnd::serialize",
@@ -2763,6 +3041,7 @@ def main() -> int:
         validate_pr7_range_scoreboard(repo_root, failures)
         validate_pr7_tensor_scheduler(repo_root, failures)
         validate_pr8_reg_group_scoreboard(repo_root, failures)
+        validate_pr14_rvv_audit(repo_root, failures)
         validate_no_non_pr0_claims(repo_root, failures)
     except OSError as exc:
         print(f"PR evidence: ERROR\nERROR {exc}")

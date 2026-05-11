@@ -1362,6 +1362,13 @@ decode QUADRANT default Unknown::unknown() {
             }
         }
 
+        0x16: decode FUNCT7 {
+            0x00: decode FUNCT3 {
+                0x0: XtmVectorSfu::xtm_xvexp(SimdFloatMiscOp);
+                0x1: XtmVectorSfu::xtm_xvrcp(SimdFloatDivOp);
+            }
+        }
+
         0x03: decode FUNCT3 {
             format FenceOp {
                 0x0: fence({{

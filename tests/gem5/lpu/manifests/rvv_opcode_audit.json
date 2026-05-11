@@ -1,0 +1,145 @@
+{
+  "schemaVersion": 1,
+  "profile": "lpu-gemm-flashattention-rvv-pr14",
+  "sourceFiles": [
+    "legacy/benches/gemm/gemm_main.S",
+    "legacy/benches/flashattn/fa_main.S",
+    "legacy/benches/flashattn/fa_pipe.S",
+    "legacy/benches/flashattn/fa_main_no_mask.S",
+    "legacy/benches/flashattn/fa_main_no_rescale.S"
+  ],
+  "rows": [
+    {
+      "mnemonic": "vsetvli",
+      "encodingMask": "opcode=0x57 funct3=0x7",
+      "fuClass": "Config",
+      "requiredForGemm": false,
+      "requiredForFlashAttention": true,
+      "decodeImplemented": true,
+      "executeImplemented": true,
+      "maskTailImplemented": true,
+      "memoryImplemented": false,
+      "complianceTest": "rvv_vsetvl_updates_arch_state"
+    },
+    {
+      "mnemonic": "vle32.v",
+      "encodingMask": "opcode=0x07 width=0x6 mop=0 lumop=0",
+      "fuClass": "LoadStore",
+      "requiredForGemm": false,
+      "requiredForFlashAttention": true,
+      "decodeImplemented": true,
+      "executeImplemented": true,
+      "maskTailImplemented": true,
+      "memoryImplemented": true,
+      "complianceTest": "rvv_vector_load_writes_real_vrf"
+    },
+    {
+      "mnemonic": "vse32.v",
+      "encodingMask": "opcode=0x27 width=0x6 mop=0 sumop=0",
+      "fuClass": "LoadStore",
+      "requiredForGemm": false,
+      "requiredForFlashAttention": true,
+      "decodeImplemented": true,
+      "executeImplemented": true,
+      "maskTailImplemented": true,
+      "memoryImplemented": true,
+      "complianceTest": "rvv_vector_store_updates_memory_bytes"
+    },
+    {
+      "mnemonic": "vfadd.vv",
+      "encodingMask": "opcode=0x57 funct3=0x1 vfunct6=0x00",
+      "fuClass": "FP",
+      "requiredForGemm": false,
+      "requiredForFlashAttention": true,
+      "decodeImplemented": true,
+      "executeImplemented": true,
+      "maskTailImplemented": true,
+      "memoryImplemented": false,
+      "complianceTest": "rvv_fp32_vfadd_vv"
+    },
+    {
+      "mnemonic": "vfsub.vv",
+      "encodingMask": "opcode=0x57 funct3=0x1 vfunct6=0x02",
+      "fuClass": "FP",
+      "requiredForGemm": false,
+      "requiredForFlashAttention": true,
+      "decodeImplemented": true,
+      "executeImplemented": true,
+      "maskTailImplemented": true,
+      "memoryImplemented": false,
+      "complianceTest": "rvv_fp32_vfsub_vv"
+    },
+    {
+      "mnemonic": "vfmul.vv",
+      "encodingMask": "opcode=0x57 funct3=0x1 vfunct6=0x09",
+      "fuClass": "FP",
+      "requiredForGemm": false,
+      "requiredForFlashAttention": true,
+      "decodeImplemented": true,
+      "executeImplemented": true,
+      "maskTailImplemented": true,
+      "memoryImplemented": false,
+      "complianceTest": "rvv_fp32_vfmul_vv"
+    },
+    {
+      "mnemonic": "vfmax.vv",
+      "encodingMask": "opcode=0x57 funct3=0x1 vfunct6=0x06",
+      "fuClass": "FP",
+      "requiredForGemm": false,
+      "requiredForFlashAttention": true,
+      "decodeImplemented": true,
+      "executeImplemented": true,
+      "maskTailImplemented": true,
+      "memoryImplemented": false,
+      "complianceTest": "rvv_fp32_vfmax_vv"
+    },
+    {
+      "mnemonic": "vfredmax.vs",
+      "encodingMask": "opcode=0x57 funct3=0x1 vfunct6=0x07",
+      "fuClass": "Reduction",
+      "requiredForGemm": false,
+      "requiredForFlashAttention": true,
+      "decodeImplemented": true,
+      "executeImplemented": true,
+      "maskTailImplemented": true,
+      "memoryImplemented": false,
+      "complianceTest": "rvv_fp32_vfredmax_vs"
+    },
+    {
+      "mnemonic": "vfredusum.vs",
+      "encodingMask": "opcode=0x57 funct3=0x1 vfunct6=0x01",
+      "fuClass": "Reduction",
+      "requiredForGemm": false,
+      "requiredForFlashAttention": true,
+      "decodeImplemented": true,
+      "executeImplemented": true,
+      "maskTailImplemented": true,
+      "memoryImplemented": false,
+      "complianceTest": "rvv_fp32_vfredusum_vs"
+    },
+    {
+      "mnemonic": "xtm_xvexp",
+      "encodingMask": "opcode=0x5b funct3=0x0 funct7=0x00 sew=32",
+      "fuClass": "CustomSfu",
+      "requiredForGemm": false,
+      "requiredForFlashAttention": true,
+      "decodeImplemented": true,
+      "executeImplemented": true,
+      "maskTailImplemented": true,
+      "memoryImplemented": false,
+      "complianceTest": "rvv_xtm_xvexp_fp32"
+    },
+    {
+      "mnemonic": "xtm_xvrcp",
+      "encodingMask": "opcode=0x5b funct3=0x1 funct7=0x00 sew=32",
+      "fuClass": "CustomSfu",
+      "requiredForGemm": false,
+      "requiredForFlashAttention": true,
+      "decodeImplemented": true,
+      "executeImplemented": true,
+      "maskTailImplemented": true,
+      "memoryImplemented": false,
+      "complianceTest": "rvv_xtm_xvrcp_fp32"
+    }
+  ]
+}

@@ -28,11 +28,14 @@
 
 #include "arch/riscv/insts/xtm.hh"
 
+#include <cstring>
 #include <sstream>
 #include <type_traits>
 
 #include "arch/riscv/faults.hh"
 #include "arch/riscv/regs/int.hh"
+#include "arch/riscv/regs/misc.hh"
+#include "arch/riscv/regs/vector.hh"
 #include "arch/riscv/utility.hh"
 #include "cpu/exec_context.hh"
 
@@ -151,6 +154,104 @@ XtmInst::generateDisassembly(Addr pc, const loader::SymbolTable *symtab) const
         break;
     }
 
+    return ss.str();
+}
+
+XtmVectorSfuInst::XtmVectorSfuInst(
+    ExtMachInst machInst, const char *mnem, OpClass opClass, UnaryFunc func)
+    : VectorNonSplitInst(mnem, machInst, opClass,
+                         64, RiscvISA::MaxVecLenInBits),
+      unaryFunc(std::move(func)),
+      groupRegs(vtype_regs_per_group(machInst.vtype8)),
+      elemsPerReg(vtype_VLMAX(machInst.vtype8, RiscvISA::MaxVecLenInBits,
+                              true))
+{
+    setRegIdxArrays(
+        reinterpret_cast<RegIdArrayPtr>(
+            &std::remove_pointer_t<decltype(this)>::srcRegIdxArr),
+        reinterpret_cast<RegIdArrayPtr>(
+            &std::remove_pointer_t<decltype(this)>::destRegIdxArr));
+
+    _numSrcRegs = 0;
+    _numDestRegs = 0;
+
+    for (uint32_t reg = 0; reg < groupRegs; ++reg) {
+        setDestRegIdx(_numDestRegs++, vecRegClass[machInst.vd + reg]);
+        ++_numTypedDestRegs[VecRegClass];
+        setSrcRegIdx(_numSrcRegs++, vecRegClass[machInst.vs1 + reg]);
+    }
+    if (!machInst.vtype8.vta || (!machInst.vm && !machInst.vtype8.vma)) {
+        oldDstBaseIdx = _numSrcRegs;
+        for (uint32_t reg = 0; reg < groupRegs; ++reg) {
+            setSrcRegIdx(_numSrcRegs++, vecRegClass[machInst.vd + reg]);
+        }
+    }
+    if (!machInst.vm) {
+        maskSrcIdx = _numSrcRegs;
+        setSrcRegIdx(_numSrcRegs++, vecRegClass[0]);
+    }
+}
+
+Fault
+XtmVectorSfuInst::execute(
+    ExecContext *xc, trace::InstRecord *traceData) const
+{
+    bool set_dirty = true;
+    bool check_vill = true;
+    Fault update_fault =
+        updateVPUStatus(xc, machInst, set_dirty, check_vill);
+    if (update_fault != NoFault) {
+        return update_fault;
+    }
+
+    RiscvISA::vreg_t mask;
+    const uint8_t *mask_bytes = nullptr;
+    if (!machInst.vm) {
+        xc->getRegOperand(this, maskSrcIdx, &mask);
+        mask_bytes = mask.as<uint8_t>();
+    }
+
+    const bool preserve_inactive =
+        !machInst.vtype8.vta || (!machInst.vm && !machInst.vtype8.vma);
+
+    for (uint32_t reg = 0; reg < groupRegs; ++reg) {
+        RiscvISA::vreg_t src;
+        RiscvISA::vreg_t dst;
+        xc->getRegOperand(this, reg, &src);
+        if (preserve_inactive) {
+            xc->getRegOperand(this, oldDstBaseIdx + reg, &dst);
+        } else {
+            dst.set(0xff);
+        }
+
+        const uint32_t base_elem = reg * elemsPerReg;
+        for (uint32_t i = 0; i < elemsPerReg; ++i) {
+            const uint32_t elem = base_elem + i;
+            if (elem >= machInst.vl) {
+                break;
+            }
+            if (!machInst.vm && !elem_mask(mask_bytes, elem)) {
+                continue;
+            }
+            float in;
+            std::memcpy(&in, &src.as<uint32_t>()[i], sizeof(in));
+            const float out = unaryFunc(in);
+            std::memcpy(&dst.as<uint32_t>()[i], &out, sizeof(out));
+        }
+        xc->setRegOperand(this, reg, &dst);
+    }
+
+    xc->setMiscReg(MISCREG_FFLAGS_EXE, 0);
+    return NoFault;
+}
+
+std::string
+XtmVectorSfuInst::generateDisassembly(
+    Addr pc, const loader::SymbolTable *symtab) const
+{
+    std::stringstream ss;
+    ss << mnemonic << ' ' << registerName(destRegIdx(0)) << ", "
+       << registerName(srcRegIdx(0));
     return ss.str();
 }
 
