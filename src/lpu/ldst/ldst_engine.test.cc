@@ -299,6 +299,40 @@ TEST_F(LdstEngineTest, TldWritesVrfPayloadAndReleases)
                               LpuErrorCode::None));
 }
 
+TEST_F(LdstEngineTest, TldReadsProjectedTmemPayload)
+{
+    const auto tok = token(1);
+    (void)allocTaddr(tok, 32);
+    const auto addr = allocTaddr(tok, 64);
+    auto reservation = acquireRegGroup(tok, RegGroupTensorOp::Tld, 0, 1);
+
+    TmemAccessReq write;
+    write.header = header(tok);
+    write.op = TmemOp::Write;
+    write.accessKind = TmemAccessKind::TstWrite;
+    write.taddr = addr;
+    write.bytes = 8;
+    write.layoutRow = tmemLinearLayoutRow();
+    write.clientId = TmemClientId::BackendUnitTest;
+    write.linearWriteData = true;
+    for (uint8_t i = 0; i < 8; ++i) {
+        write.writeData.data[i] = 0xb0 + i;
+    }
+    EXPECT_EQ(tmem.tryAccept(write).status, LpuStatus::Accept);
+    tmem.evaluate();
+    tmem.commitTick();
+
+    auto entry = makeEntry(tok, addr, reservation, LdstDirection::TmemToVrf);
+    EXPECT_EQ(engine.tryAccept(entry), LpuStatus::Accept);
+    runTicks();
+
+    const auto reg = vrf.regBytes(0);
+    ASSERT_EQ(reg.size(), 8);
+    for (uint8_t i = 0; i < 8; ++i) {
+        EXPECT_EQ(reg[i], 0xb0 + i);
+    }
+}
+
 TEST_F(LdstEngineTest, TstCapturesVrfOnceAndWritesTmem)
 {
     const auto tok = token(1);
@@ -335,6 +369,23 @@ TEST_F(LdstEngineTest, TstCapturesVrfOnceAndWritesTmem)
                               LpuErrorCode::None));
     EXPECT_TRUE(sawCompletion(CompletionUpdateKind::VisDoneOk,
                               LpuErrorCode::None));
+}
+
+TEST_F(LdstEngineTest, TstWritesProjectedTmemPayload)
+{
+    const auto tok = token(1);
+    (void)allocTaddr(tok, 32);
+    const auto addr = allocTaddr(tok, 64);
+    auto reservation = acquireRegGroup(tok, RegGroupTensorOp::Tst, 0, 1);
+
+    vrf.setRegBytes(0, {0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27});
+    auto entry = makeEntry(tok, addr, reservation, LdstDirection::VrfToTmem);
+    EXPECT_EQ(engine.tryAccept(entry), LpuStatus::Accept);
+    runTicks();
+
+    EXPECT_EQ(readTmemBytes(tmem, tok, addr, 8),
+              (std::vector<uint8_t>{0x20, 0x21, 0x22, 0x23,
+                                    0x24, 0x25, 0x26, 0x27}));
 }
 
 TEST_F(LdstEngineTest, RuntimeTmemFaultCompletesDoneErrNoSquashPath)

@@ -238,6 +238,37 @@ TEST(DmaEngineTest, DmaRequestPortRetryOrdering)
     dma.evaluate();
     EXPECT_EQ(gmem.received.size(), 1);
     EXPECT_EQ(gmem.received.front(), gmem.blockedPkt);
+    EXPECT_EQ(dma.beatPlanDepth(), 0);
+    dma.evaluate();
+    EXPECT_EQ(gmem.received.size(), 1);
+}
+
+TEST(DmaEngineTest, DmaS2gRetryRetiresWriteBeatOnce)
+{
+    statistics::Group statsRoot{nullptr};
+    SmemSubsystem smem{"dma_s2g_retry.smem", 0x40000000, 256 * 1024,
+                       &statsRoot};
+    DmaEngine dma{"dma_s2g_retry", smem, acceptCompletion,
+                  Request::funcRequestorId, 4, &statsRoot};
+    FakeGmemResponsePort gmem{"dma_s2g_retry.gmem"};
+    dma.getGmemPort().bind(gmem);
+    gmem.blockNext = true;
+
+    writeSmem(smem, 64, std::vector<uint8_t>{1, 2, 3, 4});
+    auto entry = makeEntry(
+        DmaQueueEntry::Direction::SmemToGmem, 0x2000, 64, 4, 1);
+    ASSERT_EQ(dma.tryAccept(entry), LpuStatus::Accept);
+    dma.evaluate();
+    EXPECT_TRUE(dma.retryPending());
+    EXPECT_TRUE(gmem.received.empty());
+    EXPECT_NE(gmem.blockedPkt, nullptr);
+
+    gmem.sendRetry();
+    dma.evaluate();
+    EXPECT_EQ(gmem.received.size(), 1);
+    EXPECT_EQ(gmem.received.front(), gmem.blockedPkt);
+    dma.evaluate();
+    EXPECT_EQ(gmem.received.size(), 1);
 }
 
 TEST(DmaEngineTest, DmaOutstandingLimitBlocksIssue)

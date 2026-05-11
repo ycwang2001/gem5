@@ -569,6 +569,7 @@ TmemSubsystem::tryAccept(const TmemAccessReq &req)
     resolved.bytes = req.bytes;
     resolved.layoutRow = req.layoutRow;
     resolved.writeData = req.writeData;
+    resolved.linearWriteData = req.linearWriteData;
     resolved.clientId = req.clientId;
     resolved.acceptedFault = req.acceptedFault;
     resolved.debugId = req.debugId;
@@ -905,8 +906,10 @@ TmemSubsystem::commitWrite(
 {
     for (uint16_t i = 0; i < projection.bytes; ++i) {
         const auto &span_byte = projection.byteMap[i];
+        const uint16_t source_lane =
+            req.linearWriteData ? i : span_byte.containerLane;
         bytes[span_byte.normalizedAddr] =
-            req.writeData.data[span_byte.containerLane];
+            req.writeData.data[source_lane];
     }
 
     const auto client = clientIndex(req.clientId);

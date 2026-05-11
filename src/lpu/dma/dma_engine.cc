@@ -896,6 +896,32 @@ DmaEngine::tryIssueRetryShadow()
         return false;
     }
     txn.timingAccepted = true;
+    fatal_if(!active, "%s accepted retry without active DMA work\n",
+             engineName.c_str());
+    if (txn.beat.kind == DmaBeatKind::GmemRead) {
+        fatal_if(active->beatPlan.empty() ||
+                 active->beatPlan.front().beatId != txn.beat.beatId,
+                 "%s accepted retry read beat=%llu that does not match "
+                 "the source queue\n",
+                 engineName.c_str(),
+                 static_cast<unsigned long long>(txn.beat.beatId));
+        active->beatPlan.pop_front();
+        active->allSourceIssued = active->beatPlan.empty();
+    } else {
+        fatal_if(txn.beat.kind != DmaBeatKind::GmemWrite,
+                 "%s accepted retry for non-GMEM beat=%llu\n",
+                 engineName.c_str(),
+                 static_cast<unsigned long long>(txn.beat.beatId));
+        fatal_if(active->s2gWriteBeats.empty() ||
+                 active->s2gWriteBeats.front().beatId != txn.beat.beatId,
+                 "%s accepted retry write beat=%llu that does not match "
+                 "the S2G write queue\n",
+                 engineName.c_str(),
+                 static_cast<unsigned long long>(txn.beat.beatId));
+        active->s2gWriteBeats.pop_front();
+        ensureCommitBundle();
+        pendingCommit.stats.s2gBytes += txn.beat.bytes;
+    }
     retryShadow->pkt = nullptr;
     retryShadow.reset();
     outstandingGmem.emplace(txn.requestId, txn);

@@ -11,6 +11,7 @@
 #include "lpu/common/lpu_trace.hh"
 #include "lpu/mem/SmemSubsystem.hh"
 #include "lpu/sched/TensorScheduler.hh"
+#include "lpu/state/reg_group_scoreboard.hh"
 #include "sim/root.hh"
 
 namespace gem5
@@ -123,7 +124,9 @@ TEST(TensorFrontEndTest, TcpAcceptPublishesSchedulerGrant)
     CompletionTable completion{"tfe_test.completion", 64, &statsRoot};
     TensorScheduler scheduler{"tfe_test.sched", 4, 4, 4, 4, &statsRoot};
     SmemSubsystem smem{"tfe_test.smem", SmemBase, 256 * 1024, &statsRoot};
-    TensorFrontEnd tfe{"tfe_test.tfe", completion, scheduler, smem, 4};
+    RegGroupScoreboard regGroups{"tfe_test.reg_groups", &statsRoot};
+    TensorFrontEnd tfe{
+        "tfe_test.tfe", completion, scheduler, smem, regGroups, 4};
 
     TAddrBits taddr_bits;
     taddr_bits.slot = 1;
@@ -172,7 +175,9 @@ TEST(TensorFrontEndTest, MmaAcceptPublishesSchedulerGrant)
     TensorScheduler scheduler{"tfe_mma_test.sched", 4, 4, 4, 4, &statsRoot};
     SmemSubsystem smem{"tfe_mma_test.smem", SmemBase, 256 * 1024,
                        &statsRoot};
-    TensorFrontEnd tfe{"tfe_mma_test.tfe", completion, scheduler, smem, 4};
+    RegGroupScoreboard regGroups{"tfe_mma_test.reg_groups", &statsRoot};
+    TensorFrontEnd tfe{
+        "tfe_mma_test.tfe", completion, scheduler, smem, regGroups, 4};
 
     TAddrBits taddr_bits;
     taddr_bits.slot = 1;
@@ -235,7 +240,9 @@ TEST(TensorFrontEndTest, TcpAcceptEmitsDescriptorAndUopTrace)
     CompletionTable completion{"tfe_trace.completion", 64, &statsRoot};
     TensorScheduler scheduler{"tfe_trace.sched", 4, 4, 4, 4, &statsRoot};
     SmemSubsystem smem{"tfe_trace.smem", SmemBase, 256 * 1024, &statsRoot};
-    TensorFrontEnd tfe{"tfe_trace.tfe", completion, scheduler, smem, 4};
+    RegGroupScoreboard regGroups{"tfe_trace.reg_groups", &statsRoot};
+    TensorFrontEnd tfe{
+        "tfe_trace.tfe", completion, scheduler, smem, regGroups, 4};
     completion.setSharedStats(&sharedStats);
     tfe.setSharedStats(&sharedStats);
 
@@ -270,7 +277,9 @@ TEST(TensorFrontEndTest, UnsupportedTcpTupleRejectsBeforeToken)
     CompletionTable completion{"tfe_reject.completion", 64, &statsRoot};
     TensorScheduler scheduler{"tfe_reject.sched", 4, 4, 4, 4, &statsRoot};
     SmemSubsystem smem{"tfe_reject.smem", SmemBase, 256 * 1024, &statsRoot};
-    TensorFrontEnd tfe{"tfe_reject.tfe", completion, scheduler, smem, 4};
+    RegGroupScoreboard regGroups{"tfe_reject.reg_groups", &statsRoot};
+    TensorFrontEnd tfe{
+        "tfe_reject.tfe", completion, scheduler, smem, regGroups, 4};
 
     TAddrBits taddr_bits;
     taddr_bits.slot = 1;
@@ -304,8 +313,9 @@ TEST_F(TensorFrontEndSerializationTest, CheckpointRestoresPendingTcpPublish)
         "tfe_checkpoint.sched", 4, 4, 4, 4, &stats_root};
     SmemSubsystem smem{
         "tfe_checkpoint.smem", SmemBase, 256 * 1024, &stats_root};
+    RegGroupScoreboard regGroups{"tfe_checkpoint.reg_groups", &stats_root};
     TensorFrontEnd tfe{
-        "tfe_checkpoint.tfe", completion, scheduler, smem, 4};
+        "tfe_checkpoint.tfe", completion, scheduler, smem, regGroups, 4};
 
     TAddrBits taddr_bits;
     taddr_bits.slot = 1;
@@ -388,9 +398,11 @@ TEST_F(TensorFrontEndSerializationTest, CheckpointRestoresPendingTcpPublish)
     SmemSubsystem restored_smem{
         "tfe_checkpoint_restored.smem", SmemBase, 256 * 1024,
         &restored_stats};
+    RegGroupScoreboard restored_reg_groups{
+        "tfe_checkpoint_restored.reg_groups", &restored_stats};
     TensorFrontEnd restored_tfe{
         "tfe_checkpoint_restored.tfe", restored_completion,
-        restored_scheduler, restored_smem, 4};
+        restored_scheduler, restored_smem, restored_reg_groups, 4};
     {
         CheckpointIn cp(getDirName());
         {

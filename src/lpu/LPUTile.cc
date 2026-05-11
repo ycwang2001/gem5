@@ -90,7 +90,7 @@ LPUTile::LPUTile(const Params &p)
           *functionalBackendImpl, *completionTable, this)),
       tensorFrontEnd(std::make_unique<TensorFrontEnd>(
           name() + ".tfe", *completionTable, *tensorScheduler,
-          *smemSubsystem,
+          *smemSubsystem, *regGroupScoreboard,
           p.tcp_queue_entries)),
       o3Bridge(std::make_unique<LpuO3Bridge>(*this)),
       smemBase(p.smem_base),
@@ -571,17 +571,17 @@ LPUTile::processTick()
     tensorScheduler->evaluate();
     tensorScheduler->commitTick();
 
-    if (smemSubsystem->hasPendingCommit() ||
-        tmemSubsystem->hasPendingCommit() ||
-        completionTable->hasPendingCommit() ||
-        taddrTable->hasPendingCommit() ||
-        rangeScoreboard->hasPendingCommit() ||
-        regGroupScoreboard->hasPendingCommit() ||
-        dmaEngine->hasSerializableLiveState() ||
-        tcpEngine->hasSerializableLiveState() ||
-        ldstEngine->hasSerializableLiveState() ||
-        mmaEngine->hasSerializableLiveState() ||
-        tensorScheduler->hasPendingCommit()) {
+    if ((smemSubsystem->hasPendingCommit() ||
+         tmemSubsystem->hasPendingCommit() ||
+         completionTable->hasPendingCommit() ||
+         taddrTable->hasPendingCommit() ||
+         rangeScoreboard->hasPendingCommit() ||
+         regGroupScoreboard->hasPendingCommit() ||
+         dmaEngine->hasSerializableLiveState() ||
+         tcpEngine->hasSerializableLiveState() ||
+         ldstEngine->hasSerializableLiveState() ||
+         mmaEngine->hasSerializableLiveState() ||
+         tensorScheduler->hasPendingCommit()) && !tickEvent.scheduled()) {
         schedule(tickEvent, clockEdge(Cycles(1)));
     }
 }

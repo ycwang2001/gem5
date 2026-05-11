@@ -423,7 +423,7 @@ LdstEngine::preflightError(const LdstQueueEntry &entry)
 
 std::vector<uint8_t>
 LdstEngine::mapTmemToVrf(
-    const LdstQueueEntry &entry, const BytePayload256 &payload)
+    const LdstQueueEntry &entry, const TmemAccessResp &resp)
 {
     std::vector<uint8_t> bytes(vrfPayloadBytes(entry.vrfSchema), 0);
     const uint16_t total = transferBytes(entry);
@@ -436,7 +436,10 @@ LdstEngine::mapTmemToVrf(
         if (src + elem_bytes > total || dst + elem_bytes > bytes.size()) {
             break;
         }
-        std::copy_n(&payload.data[src], elem_bytes, bytes.begin() + dst);
+        for (uint16_t i = 0; i < elem_bytes; ++i) {
+            const auto &span = resp.projection.byteMap[src + i];
+            bytes[dst + i] = resp.readData.data[span.containerLane];
+        }
     }
     return bytes;
 }
@@ -650,6 +653,7 @@ LdstEngine::makeTmemReq(TmemOp op) const
     req.debugId = req.header.debugId;
     if (op == TmemOp::Write) {
         req.writeData = mapVrfToTmem(active->entry, active->captured);
+        req.linearWriteData = true;
     }
     return req;
 }
@@ -781,8 +785,7 @@ LdstEngine::evaluateTld()
             return;
         }
         active->writePayload.schema = active->entry.vrfSchema;
-        active->writePayload.bytes = mapTmemToVrf(active->entry,
-                                                  resp->readData);
+        active->writePayload.bytes = mapTmemToVrf(active->entry, *resp);
         active->writePayload.elementValid.assign(
             active->entry.vrfSchema.elemCount, true);
         active->writePayload.debugId = active->entry.header.debugId;

@@ -140,7 +140,7 @@ class LdstEngine : public LpuClockedModule
     static bool validEntry(const LdstQueueEntry &entry);
     static uint16_t transferBytes(const LdstQueueEntry &entry);
     static std::vector<uint8_t> mapTmemToVrf(
-        const LdstQueueEntry &entry, const BytePayload256 &payload);
+        const LdstQueueEntry &entry, const TmemAccessResp &resp);
     static BytePayload256 mapVrfToTmem(
         const LdstQueueEntry &entry, const VrfReadPayload &payload);
     static LpuErrorCode preflightError(const LdstQueueEntry &entry);

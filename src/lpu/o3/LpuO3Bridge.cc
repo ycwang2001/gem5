@@ -1802,14 +1802,136 @@ LpuO3Bridge::tryExecuteAtRobHead(const XtmO3Command &cmd)
         }
 
       case XtmOpcode::Tdma:
+        {
+            TensorFrontEndDmaReq tfe_req;
+            tfe_req.header = bridgeHeader(cmd, "TensorFrontEnd");
+            tfe_req.header.debugId.descriptorId = cmd.rs1;
+            tfe_req.robKey = RobKey{cmd.tid, cmd.seqNum};
+            tfe_req.engine = CompletionEngine::Dma;
+            tfe_req.resourceMask = 0;
+            tfe_req.o3.descriptorWord = cmd.rs1;
+            tfe_req.o3.rs2 = cmd.rs2;
+            tfe_req.o3.rs3 = cmd.rs3;
+            tfe_req.o3.rawInst = cmd.rawInst;
+            tfe_req.o3.pc = cmd.pc;
+            tfe_req.o3.contextId = cmd.contextId;
+            tfe_req.descriptorSnapshotRef.typedHandle = cmd.rs1;
+            auto tfe_resp = owner.tensorFrontEnd->acceptDma(tfe_req);
+
+            if (tfe_resp.status == LpuStatus::Stall) {
+                const auto stall_reason = tfeStallReason(tfe_resp);
+                scheduleOwnerTick();
+                DPRINTF(LpuO3,
+                        "XTM tdma waits for TensorFrontEnd accept bundle "
+                        "[tid:%u] [sn:%llu]\n",
+                        cmd.tid, cmd.seqNum);
+                recordRetry(cmd, stall_reason);
+                return retryLater(stall_reason);
+            }
+
+            if (tfe_resp.status != LpuStatus::Accept) {
+                scheduleOwnerTick();
+                eraseRobKey(cmd.tid, cmd.seqNum);
+                return syncFault(cmd, "XTM tdma TensorFrontEnd accept failed");
+            }
+
+            owner.processTick();
+            auto publish_resp = owner.tensorFrontEnd->finalizePublishedDma(
+                tfe_req, tfe_resp.publishedToken);
+            if (publish_resp.status == LpuStatus::Stall) {
+                const auto stall_reason = tfeStallReason(publish_resp);
+                scheduleOwnerTick();
+                DPRINTF(LpuO3,
+                        "XTM tdma waits for TensorFrontEnd publish boundary "
+                        "[tid:%u] [sn:%llu]\n",
+                        cmd.tid, cmd.seqNum);
+                recordRetry(cmd, stall_reason);
+                return retryLater(stall_reason);
+            }
+            if (publish_resp.status != LpuStatus::Accept) {
+                scheduleOwnerTick();
+                eraseRobKey(cmd.tid, cmd.seqNum);
+                return syncFault(cmd, "XTM tdma TensorFrontEnd publish failed");
+            }
+
+            scheduleOwnerTick();
+            DPRINTF(LpuO3,
+                    "XTM tdma accepted with TensorFrontEnd token %#llx "
+                    "[tid:%u] [sn:%llu]\n",
+                    static_cast<unsigned long long>(
+                        publish_resp.publishedToken.bits),
+                    cmd.tid, cmd.seqNum);
+            auto response = completed(publish_resp.publishedToken.bits, true);
+            recordAccepted(cmd, response, publish_resp.publishedToken);
+            return response;
+        }
+
       case XtmOpcode::Tld:
       case XtmOpcode::Tst:
-        DPRINTF(LpuO3,
-                "XTM PR1 scaffold rejects unsupported op [tid:%u] [sn:%llu]\n",
-                cmd.tid, cmd.seqNum);
-        eraseRobKey(cmd.tid, cmd.seqNum);
-        return syncFault(
-            cmd, "XTM PR1 scaffold requires downstream PR2+ LPU modules");
+        {
+            TensorFrontEndLdstReq tfe_req;
+            tfe_req.header = bridgeHeader(cmd, "TensorFrontEnd");
+            tfe_req.header.debugId.descriptorId = cmd.rs1;
+            tfe_req.robKey = RobKey{cmd.tid, cmd.seqNum};
+            tfe_req.opcode = cmd.opcode;
+            tfe_req.engine = CompletionEngine::Ldst;
+            tfe_req.resourceMask = 0;
+            tfe_req.o3.descriptorWord = cmd.rs1;
+            tfe_req.o3.rs2 = cmd.rs2;
+            tfe_req.o3.rs3 = cmd.rs3;
+            tfe_req.o3.rawInst = cmd.rawInst;
+            tfe_req.o3.pc = cmd.pc;
+            tfe_req.o3.contextId = cmd.contextId;
+            tfe_req.descriptorSnapshotRef.typedHandle = cmd.rs1;
+            auto tfe_resp = owner.tensorFrontEnd->acceptLdst(tfe_req);
+
+            if (tfe_resp.status == LpuStatus::Stall) {
+                const auto stall_reason = tfeStallReason(tfe_resp);
+                scheduleOwnerTick();
+                DPRINTF(LpuO3,
+                        "XTM ldst waits for TensorFrontEnd accept bundle "
+                        "[tid:%u] [sn:%llu]\n",
+                        cmd.tid, cmd.seqNum);
+                recordRetry(cmd, stall_reason);
+                return retryLater(stall_reason);
+            }
+
+            if (tfe_resp.status != LpuStatus::Accept) {
+                scheduleOwnerTick();
+                eraseRobKey(cmd.tid, cmd.seqNum);
+                return syncFault(cmd, "XTM ldst TensorFrontEnd accept failed");
+            }
+
+            owner.processTick();
+            auto publish_resp = owner.tensorFrontEnd->finalizePublishedLdst(
+                tfe_req, tfe_resp.publishedToken);
+            if (publish_resp.status == LpuStatus::Stall) {
+                const auto stall_reason = tfeStallReason(publish_resp);
+                scheduleOwnerTick();
+                DPRINTF(LpuO3,
+                        "XTM ldst waits for TensorFrontEnd publish boundary "
+                        "[tid:%u] [sn:%llu]\n",
+                        cmd.tid, cmd.seqNum);
+                recordRetry(cmd, stall_reason);
+                return retryLater(stall_reason);
+            }
+            if (publish_resp.status != LpuStatus::Accept) {
+                scheduleOwnerTick();
+                eraseRobKey(cmd.tid, cmd.seqNum);
+                return syncFault(cmd, "XTM ldst TensorFrontEnd publish failed");
+            }
+
+            scheduleOwnerTick();
+            DPRINTF(LpuO3,
+                    "XTM ldst accepted with TensorFrontEnd token %#llx "
+                    "[tid:%u] [sn:%llu]\n",
+                    static_cast<unsigned long long>(
+                        publish_resp.publishedToken.bits),
+                    cmd.tid, cmd.seqNum);
+            auto response = completed(publish_resp.publishedToken.bits, true);
+            recordAccepted(cmd, response, publish_resp.publishedToken);
+            return response;
+        }
 
       case XtmOpcode::Tfree:
         {

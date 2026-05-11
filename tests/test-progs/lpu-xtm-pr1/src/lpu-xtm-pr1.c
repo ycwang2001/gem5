@@ -45,10 +45,24 @@ static volatile uint64_t youngerSquashGateDenominator = 97;
 #define LPU_MMA_A_ADDR (LPU_SMEM_BASE + 0x3000ULL)
 #define LPU_MMA_B_ADDR (LPU_SMEM_BASE + 0x3200ULL)
 #define LPU_MMA_RESULT_ADDR (LPU_SMEM_BASE + 0x4000ULL)
+#define LPU_DMA_DESC_ADDR (LPU_SMEM_BASE + 0x0800ULL)
+#define LPU_LDST_DESC_ADDR (LPU_SMEM_BASE + 0x0c00ULL)
+#define LPU_DMA_STAGE_ADDR (LPU_SMEM_BASE + 0x5000ULL)
+#define LPU_QK_Q_ADDR (LPU_SMEM_BASE + 0x6000ULL)
+#define LPU_QK_K_ADDR (LPU_SMEM_BASE + 0x6200ULL)
+#define LPU_PV_P_ADDR (LPU_SMEM_BASE + 0x7000ULL)
+#define LPU_PV_V_ADDR (LPU_SMEM_BASE + 0x7200ULL)
+#define LPU_QK_RESULT_ADDR (LPU_SMEM_BASE + 0x8000ULL)
+#define LPU_PV_RESULT_ADDR (LPU_SMEM_BASE + 0xa000ULL)
+#define LPU_LDST_COPY_ADDR (LPU_SMEM_BASE + 0xc000ULL)
+#define PR18_DMA_GMEM_ADDR 0x10000000ULL
+#define DMA_DESC_HEADER ((32ULL << 16) | (1ULL << 8) | 0x01ULL)
+#define DMA_DESC_HEADER_SMEM_TO_GMEM (DMA_DESC_HEADER | (1ULL << 24))
 #define TCP_DESC_HEADER ((32ULL << 16) | (1ULL << 8) | 0x02ULL)
 #define TCP_DESC_HEADER_TMEM_TO_SMEM \
     (TCP_DESC_HEADER | (1ULL << 24))
 #define MMA_DESC_HEADER ((64ULL << 16) | (1ULL << 8) | 0x10ULL)
+#define LDST_DESC_HEADER ((32ULL << 16) | (1ULL << 8) | 0x04ULL)
 
 #define XTM_TQUERY_STATE_MASK 0x3ULL
 #define XTM_TQUERY_ERRCODE_SHIFT 8
@@ -65,6 +79,8 @@ static volatile uint64_t youngerSquashGateDenominator = 97;
 #define BF16_ONE 0x3f80U
 #define BF16_TWO 0x4000U
 #define FP32_128_BITS 0x43000000U
+#define FP32_64_BITS 0x42800000U
+#define FP32_1152_BITS 0x44900000U
 
 static uint64_t
 tqueryState(uint64_t status)
@@ -85,6 +101,31 @@ emitMsg(const char *msg)
     (void)write(1, msg, strlen(msg));
 }
 
+static int
+emitPr18Failure(int status)
+{
+    char buf[32];
+    uint32_t pos = 0;
+    const char prefix[] = "pr18-fail-";
+    for (uint32_t i = 0; i < sizeof(prefix) - 1; ++i) {
+        buf[pos++] = prefix[i];
+    }
+
+    uint32_t value = (uint32_t)status;
+    char digits[10];
+    uint32_t digits_len = 0;
+    do {
+        digits[digits_len++] = (char)('0' + (value % 10U));
+        value /= 10U;
+    } while (value != 0U && digits_len < sizeof(digits));
+    while (digits_len != 0U) {
+        buf[pos++] = digits[--digits_len];
+    }
+    buf[pos++] = '\n';
+    (void)write(1, buf, pos);
+    return status;
+}
+
 static inline uint64_t xtmTcp(uint64_t descriptor);
 static inline void xtmTfenceDesc(void);
 
@@ -97,6 +138,32 @@ descriptorDigest(const volatile uint8_t *bytes, uint64_t size)
         hash *= 1099511628211ULL;
     }
     return hash;
+}
+
+static void
+fillBf16Block(uint64_t addr, uint16_t value)
+{
+    volatile uint16_t *data = (volatile uint16_t *)addr;
+    for (uint32_t i = 0; i < 256; ++i) {
+        data[i] = value;
+    }
+}
+
+static void
+writeDmaDesc(uint32_t header, uint64_t gaddr, uint32_t saddr,
+             uint16_t x_count, uint16_t y_count,
+             uint32_t g_stride, uint32_t s_stride)
+{
+    volatile uint32_t *desc = (volatile uint32_t *)LPU_DMA_DESC_ADDR;
+
+    desc[0] = header;
+    desc[1] = 0;
+    desc[2] = (uint32_t)gaddr;
+    desc[3] = (uint32_t)(gaddr >> 32);
+    desc[4] = saddr;
+    desc[5] = x_count | ((uint32_t)y_count << 16);
+    desc[6] = g_stride;
+    desc[7] = s_stride;
 }
 
 static void
@@ -118,6 +185,22 @@ writeTcpDesc(uint32_t elem_count, uint32_t marker)
 }
 
 static void
+writeTcpSmemToTmemDesc(uint32_t smem_offset, uint32_t taddr,
+                       uint32_t tmem_offset, uint32_t elem_count)
+{
+    volatile uint32_t *desc = (volatile uint32_t *)LPU_TCP_DESC_ADDR;
+
+    desc[0] = (uint32_t)TCP_DESC_HEADER;
+    desc[1] = 0;
+    desc[2] = smem_offset;
+    desc[3] = taddr;
+    desc[4] = tmem_offset;
+    desc[5] = elem_count | (2U << 16);
+    desc[6] = 0;
+    desc[7] = 1;
+}
+
+static void
 writeTcpTmemToSmemDesc(uint32_t smem_offset, uint32_t taddr,
                        uint32_t tmem_offset, uint32_t elem_count)
 {
@@ -134,7 +217,23 @@ writeTcpTmemToSmemDesc(uint32_t smem_offset, uint32_t taddr,
 }
 
 static void
-writeMmaDesc(uint32_t a_saddr, uint32_t b_saddr, uint32_t d_taddr)
+writeLdstDesc(uint32_t taddr, uint32_t tmem_offset, uint32_t elem_count)
+{
+    volatile uint32_t *desc = (volatile uint32_t *)LPU_LDST_DESC_ADDR;
+
+    desc[0] = (uint32_t)LDST_DESC_HEADER;
+    desc[1] = 0;
+    desc[2] = taddr;
+    desc[3] = tmem_offset;
+    desc[4] = elem_count | (2U << 16);
+    desc[5] = 1;
+    desc[6] = 0;
+    desc[7] = 0;
+}
+
+static void
+writeMmaDescShape(uint32_t shape_id, uint32_t a_saddr, uint32_t b_saddr,
+                  uint32_t d_taddr)
 {
     volatile uint32_t *desc = (volatile uint32_t *)LPU_MMA_DESC_ADDR;
 
@@ -143,7 +242,7 @@ writeMmaDesc(uint32_t a_saddr, uint32_t b_saddr, uint32_t d_taddr)
     }
 
     desc[0] = (uint32_t)MMA_DESC_HEADER;
-    desc[1] = 0x0100U;
+    desc[1] = shape_id;
     desc[3] = a_saddr;
     desc[5] = b_saddr;
     desc[6] = d_taddr;
@@ -153,15 +252,16 @@ writeMmaDesc(uint32_t a_saddr, uint32_t b_saddr, uint32_t d_taddr)
 }
 
 static void
+writeMmaDesc(uint32_t a_saddr, uint32_t b_saddr, uint32_t d_taddr)
+{
+    writeMmaDescShape(0x0100U, a_saddr, b_saddr, d_taddr);
+}
+
+static void
 fillMmaInputs(void)
 {
-    volatile uint16_t *a = (volatile uint16_t *)LPU_MMA_A_ADDR;
-    volatile uint16_t *b = (volatile uint16_t *)LPU_MMA_B_ADDR;
-
-    for (uint32_t i = 0; i < 256; ++i) {
-        a[i] = BF16_ONE;
-        b[i] = BF16_TWO;
-    }
+    fillBf16Block(LPU_MMA_A_ADDR, BF16_ONE);
+    fillBf16Block(LPU_MMA_B_ADDR, BF16_TWO);
 }
 
 static uint64_t
@@ -202,7 +302,7 @@ xtmTallocBadReserved(uint64_t request, uint64_t reserved)
     return rd;
 }
 
-static inline void
+static inline uint64_t
 xtmTdma(uint64_t descriptor)
 {
     uint64_t rd = 0;
@@ -211,6 +311,7 @@ xtmTdma(uint64_t descriptor)
         : "=r"(rd)
         : "r"(descriptor)
         : "memory");
+    return rd;
 }
 
 static inline uint64_t
@@ -233,6 +334,30 @@ xtmTcp(uint64_t descriptor)
         ".insn r 0x0b, 0x1, 0x09, %0, %1, x0"
         : "=r"(rd)
         : "r"(descriptor)
+        : "memory");
+    return rd;
+}
+
+static inline uint64_t
+xtmTld(uint64_t descriptor, uint64_t vbase)
+{
+    uint64_t rd = 0;
+    asm volatile(
+        ".insn r 0x0b, 0x2, 0x10, %0, %1, %2"
+        : "=r"(rd)
+        : "r"(descriptor), "r"(vbase)
+        : "memory");
+    return rd;
+}
+
+static inline uint64_t
+xtmTst(uint64_t descriptor, uint64_t vbase)
+{
+    uint64_t rd = 0;
+    asm volatile(
+        ".insn r 0x0b, 0x2, 0x11, %0, %1, %2"
+        : "=r"(rd)
+        : "r"(descriptor), "r"(vbase)
         : "memory");
     return rd;
 }
@@ -925,6 +1050,243 @@ runPr17M64Gemm(void)
 }
 
 static int
+runPr18RvvSmoke(void)
+{
+    uint64_t vl = 0;
+    uint64_t elems = 4;
+    uint32_t in[4] = {3, 5, 7, 11};
+    uint32_t out[4] = {0, 0, 0, 0};
+
+    asm volatile(
+        ".option push\n"
+        ".option arch, +v\n"
+        "vsetvli %0, %3, e32, m1, ta, ma\n"
+        "vle32.v v8, (%1)\n"
+        "vse32.v v8, (%2)\n"
+        ".option pop\n"
+        : "=&r"(vl)
+        : "r"(in), "r"(out), "r"(elems)
+        : "memory");
+
+    if (vl != elems) {
+        return 56;
+    }
+    for (uint32_t i = 0; i < 4; ++i) {
+        if (out[i] != in[i]) {
+            return 57;
+        }
+    }
+    return 0;
+}
+
+static int
+stagePr18QWithDma(void)
+{
+    fillBf16Block(LPU_DMA_STAGE_ADDR, BF16_ONE);
+    fillBf16Block(LPU_QK_Q_ADDR, 0);
+
+    writeDmaDesc(
+        (uint32_t)DMA_DESC_HEADER_SMEM_TO_GMEM, PR18_DMA_GMEM_ADDR,
+        (uint32_t)(LPU_DMA_STAGE_ADDR - LPU_SMEM_BASE), 512, 1, 0, 0);
+    xtmTfenceDesc();
+    uint64_t s2g_token = xtmTdma(LPU_DMA_DESC_ADDR);
+    if (s2g_token == 0) {
+        return 58;
+    }
+    xtmTwait(s2g_token);
+
+    writeDmaDesc(
+        (uint32_t)DMA_DESC_HEADER, PR18_DMA_GMEM_ADDR,
+        (uint32_t)(LPU_QK_Q_ADDR - LPU_SMEM_BASE), 512, 1, 0, 0);
+    xtmTfenceDesc();
+    uint64_t g2s_token = xtmTdma(LPU_DMA_DESC_ADDR);
+    if (g2s_token == 0) {
+        return 59;
+    }
+    xtmTwait(g2s_token);
+
+    volatile uint16_t *q = (volatile uint16_t *)LPU_QK_Q_ADDR;
+    for (uint32_t i = 0; i < 256; ++i) {
+        if (q[i] != BF16_ONE) {
+            return 60;
+        }
+    }
+    return 0;
+}
+
+static int
+copyTmemToSmem(uint32_t taddr, uint64_t smem_addr, uint32_t total_bytes)
+{
+    for (uint32_t byte_offset = 0; byte_offset < total_bytes;
+         byte_offset += 256U) {
+        writeTcpTmemToSmemDesc(
+            (uint32_t)(smem_addr - LPU_SMEM_BASE + byte_offset),
+            taddr, byte_offset, 64);
+        xtmTfenceDesc();
+        uint64_t copy_token = xtmTcp(LPU_TCP_DESC_ADDR);
+        if (copy_token == 0) {
+            return 61;
+        }
+        xtmTwait(copy_token);
+    }
+    return 0;
+}
+
+static int
+validateFp32Words(uint64_t smem_addr, uint32_t words, uint32_t expected)
+{
+    volatile uint32_t *out = (volatile uint32_t *)smem_addr;
+    for (uint32_t i = 0; i < words; ++i) {
+        if (out[i] != expected) {
+            return 62;
+        }
+    }
+    return 0;
+}
+
+static int
+runPr18MmaShape(uint32_t shape_id, uint32_t a_saddr, uint32_t b_saddr,
+                uint32_t d_taddr, uint64_t result_addr,
+                uint32_t result_bytes, uint32_t expected_bits,
+                uint32_t error_base)
+{
+    writeMmaDescShape(shape_id, a_saddr, b_saddr, d_taddr);
+    xtmTfenceDesc();
+
+    uint64_t mma_token = xtmTmmaLaunch(LPU_MMA_DESC_ADDR);
+    if (mma_token == 0) {
+        return error_base;
+    }
+    xtmTwait(mma_token);
+
+    int status = copyTmemToSmem(d_taddr, result_addr, result_bytes);
+    if (status != 0) {
+        return error_base + 1;
+    }
+    status = validateFp32Words(
+        result_addr, result_bytes / sizeof(uint32_t), expected_bits);
+    if (status != 0) {
+        return error_base + 2;
+    }
+    return 0;
+}
+
+static int
+runPr18LdstRoundtrip(void)
+{
+    uint64_t src_taddr = xtmTalloc(TADDR_DATA_REQUEST_LOG2_32B);
+    uint64_t dst_taddr = xtmTalloc(TADDR_DATA_REQUEST_LOG2_32B);
+    if (src_taddr == 0 || dst_taddr == 0) {
+        return 68;
+    }
+
+    writeTcpSmemToTmemDesc(
+        (uint32_t)(LPU_QK_RESULT_ADDR - LPU_SMEM_BASE),
+        (uint32_t)src_taddr, 0, 8);
+    xtmTfenceDesc();
+    uint64_t source_copy_token = xtmTcp(LPU_TCP_DESC_ADDR);
+    if (source_copy_token == 0) {
+        return 69;
+    }
+    xtmTwait(source_copy_token);
+
+    writeLdstDesc((uint32_t)src_taddr, 0, 8);
+    xtmTfenceDesc();
+    uint64_t tld_token = xtmTld(LPU_LDST_DESC_ADDR, 4);
+    if (tld_token == 0) {
+        return 70;
+    }
+    xtmTwait(tld_token);
+
+    writeLdstDesc((uint32_t)dst_taddr, 0, 8);
+    xtmTfenceDesc();
+    uint64_t tst_token = xtmTst(LPU_LDST_DESC_ADDR, 4);
+    if (tst_token == 0) {
+        return 71;
+    }
+    xtmTwait(tst_token);
+
+    writeTcpTmemToSmemDesc(
+        (uint32_t)(LPU_LDST_COPY_ADDR - LPU_SMEM_BASE),
+        (uint32_t)dst_taddr, 0, 8);
+    xtmTfenceDesc();
+    uint64_t copyback_token = xtmTcp(LPU_TCP_DESC_ADDR);
+    if (copyback_token == 0) {
+        return 72;
+    }
+    xtmTwait(copyback_token);
+
+    volatile uint32_t *copy = (volatile uint32_t *)LPU_LDST_COPY_ADDR;
+    for (uint32_t i = 0; i < 8; ++i) {
+        if (copy[i] != FP32_1152_BITS) {
+            return 73;
+        }
+    }
+
+    xtmTfree(src_taddr);
+    xtmTfree(dst_taddr);
+    return 0;
+}
+
+static int
+runPr18FlashAttention(void)
+{
+    int status = runPr18RvvSmoke();
+    if (status != 0) {
+        return emitPr18Failure(status);
+    }
+
+    uint64_t qk_taddr = xtmTalloc(TADDR_ACC_REQUEST_LOG2_16KB);
+    uint64_t pv_taddr = xtmTalloc(TADDR_ACC_REQUEST_LOG2_16KB);
+    if (qk_taddr == 0 || pv_taddr == 0 ||
+        (qk_taddr & TADDR_KIND_MASK) != TADDR_KIND_V12 ||
+        (pv_taddr & TADDR_KIND_MASK) != TADDR_KIND_V12 ||
+        ((qk_taddr >> 24) & 0x3ULL) != 1 ||
+        ((pv_taddr >> 24) & 0x3ULL) != 1) {
+        return emitPr18Failure(74);
+    }
+
+    status = stagePr18QWithDma();
+    if (status != 0) {
+        return emitPr18Failure(status);
+    }
+
+    fillBf16Block(LPU_QK_K_ADDR, BF16_TWO);
+    fillBf16Block(LPU_PV_P_ADDR, BF16_ONE);
+    fillBf16Block(LPU_PV_V_ADDR, BF16_TWO);
+
+    status = runPr18MmaShape(
+        0x0201U,
+        (uint32_t)(LPU_QK_Q_ADDR - LPU_SMEM_BASE),
+        (uint32_t)(LPU_QK_K_ADDR - LPU_SMEM_BASE),
+        (uint32_t)qk_taddr,
+        LPU_QK_RESULT_ADDR, 4096, FP32_1152_BITS, 75);
+    if (status != 0) {
+        return emitPr18Failure(status);
+    }
+
+    status = runPr18MmaShape(
+        0x0203U,
+        (uint32_t)(LPU_PV_P_ADDR - LPU_SMEM_BASE),
+        (uint32_t)(LPU_PV_V_ADDR - LPU_SMEM_BASE),
+        (uint32_t)pv_taddr,
+        LPU_PV_RESULT_ADDR, 8192, FP32_64_BITS, 78);
+    if (status != 0) {
+        return emitPr18Failure(status);
+    }
+
+    status = runPr18LdstRoundtrip();
+    if (status != 0) {
+        return emitPr18Failure(status);
+    }
+
+    xtmTfree(qk_taddr);
+    xtmTfree(pv_taddr);
+    emitMsg("pr18-flash-attn-ok\n");
+    return 0;
+}
+
+static int
 runPr4StaleTfreeFault(void)
 {
     uint64_t taddr = xtmTalloc(TADDR_DATA_REQUEST_LOG2_32B);
@@ -1129,6 +1491,9 @@ main(int argc, char **argv)
     }
     if (strcmp(mode, "pr17-m64-gemm") == 0) {
         return runPr17M64Gemm();
+    }
+    if (strcmp(mode, "pr18-flash-attn") == 0) {
+        return runPr18FlashAttention();
     }
     if (strcmp(mode, "pr4-stale-tfree") == 0) {
         return runPr4StaleTfreeFault();

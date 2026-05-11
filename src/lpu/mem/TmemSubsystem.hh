@@ -112,6 +112,7 @@ struct TmemAccessReq
     uint16_t bytes = 0;
     LayoutRow layoutRow;
     BytePayload256 writeData;
+    bool linearWriteData = false;
     TmemClientId clientId = TmemClientId::BackendUnitTest;
     LpuErrorCode acceptedFault = LpuErrorCode::None;
     DebugId debugId;
@@ -127,6 +128,7 @@ struct TmemResolvedReq
     uint16_t bytes = 0;
     LayoutRow layoutRow;
     BytePayload256 writeData;
+    bool linearWriteData = false;
     TmemClientId clientId = TmemClientId::BackendUnitTest;
     LpuErrorCode acceptedFault = LpuErrorCode::None;
     DebugId debugId;
