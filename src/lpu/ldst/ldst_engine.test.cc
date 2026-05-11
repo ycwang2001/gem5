@@ -76,6 +76,107 @@ makeEntry(
     return entry;
 }
 
+void
+commitControlModules(TAddrTable &taddr, RegGroupScoreboard &reg_group)
+{
+    taddr.evaluate();
+    taddr.commitTick();
+    reg_group.evaluate();
+    reg_group.commitTick();
+}
+
+TAddr
+allocLdstTaddr(
+    TAddrTable &taddr, RegGroupScoreboard &reg_group, Token tok,
+    uint32_t bytes)
+{
+    TAddrAllocReq req;
+    req.header = header(tok);
+    req.header.destModule = "TAddrTable";
+    req.requestWord = 0;
+    while ((32U << (req.requestWord & 0xf)) < bytes) {
+        ++req.requestWord;
+    }
+    req.allocClass = TAddrClass::Data;
+    auto resp = taddr.tryAllocAtRobHead(req);
+    EXPECT_EQ(resp.status, LpuStatus::Accept);
+    EXPECT_TRUE(resp.taddr.validBits());
+    commitControlModules(taddr, reg_group);
+    return resp.taddr;
+}
+
+RegGroupReservation
+acquireLdstRegGroup(
+    TAddrTable &taddr, RegGroupScoreboard &reg_group, Token tok,
+    RegGroupTensorOp op, uint8_t first_reg, uint8_t regs)
+{
+    RegGroupAcquireReq acquire;
+    acquire.header = header(tok);
+    acquire.header.destModule = "RegGroupScoreboard";
+    acquire.acceptId = tok.bits;
+    acquire.provisionalToken = tok;
+    acquire.op = op;
+    acquire.regSpec.vbase = first_reg;
+    acquire.regSpec.elemCount = regs * 8;
+    acquire.regSpec.elemBytes = 1;
+    acquire.regSpec.vlenBytes = 8;
+    acquire.coverage.bits = ((1u << regs) - 1u) << first_reg;
+    auto acquire_resp = reg_group.tryAcquireTensor(acquire);
+    EXPECT_EQ(acquire_resp.status, LpuStatus::Accept);
+
+    RegGroupCommitAcceptReq commit;
+    commit.header = acquire.header;
+    commit.acceptId = acquire.acceptId;
+    commit.provisionalToken = tok;
+    commit.reservation = acquire_resp.reservation;
+    auto commit_resp = reg_group.commitAccept(commit);
+    EXPECT_EQ(commit_resp.status, LpuStatus::Accept);
+    commitControlModules(taddr, reg_group);
+    return acquire_resp.reservation;
+}
+
+void
+markLdstSourceCaptured(
+    TAddrTable &taddr, RegGroupScoreboard &reg_group, Token tok,
+    const RegGroupReservation &reservation)
+{
+    RegGroupReleaseReq req;
+    req.header = header(tok);
+    req.header.destModule = "RegGroupScoreboard";
+    req.token = tok;
+    req.op = reservation.op;
+    req.coverage = reservation.coverage;
+    req.debugId = reservation.debugId;
+    auto resp = reg_group.notifySourceCaptured(req);
+    ASSERT_EQ(resp.status, LpuStatus::Accept);
+    commitControlModules(taddr, reg_group);
+}
+
+std::vector<uint8_t>
+readTmemBytes(TmemSubsystem &tmem, Token tok, TAddr taddr, uint16_t bytes)
+{
+    TmemAccessReq read;
+    read.header = header(tok);
+    read.op = TmemOp::Read;
+    read.accessKind = TmemAccessKind::TldRead;
+    read.taddr = taddr;
+    read.bytes = bytes;
+    read.layoutRow = tmemLinearLayoutRow();
+    read.clientId = TmemClientId::BackendUnitTest;
+    EXPECT_EQ(tmem.tryAccept(read).status, LpuStatus::Accept);
+    auto resp = tmem.takeResp(TmemClientId::BackendUnitTest);
+    EXPECT_TRUE(resp.has_value());
+    std::vector<uint8_t> out(bytes, 0);
+    if (!resp) {
+        return out;
+    }
+    for (uint16_t i = 0; i < resp->projection.bytes; ++i) {
+        const auto &span = resp->projection.byteMap[i];
+        out[i] = resp->readData.data[span.containerLane];
+    }
+    return out;
+}
+
 class LdstEngineTest : public testing::Test
 {
   protected:
@@ -108,57 +209,21 @@ class LdstEngineTest : public testing::Test
     void
     commitControlModules()
     {
-        taddr.evaluate();
-        taddr.commitTick();
-        regGroup.evaluate();
-        regGroup.commitTick();
+        gem5::lpu::commitControlModules(taddr, regGroup);
     }
 
     TAddr
     allocTaddr(Token tok, uint32_t bytes)
     {
-        TAddrAllocReq req;
-        req.header = header(tok);
-        req.header.destModule = "TAddrTable";
-        req.requestWord = 0;
-        while ((32U << (req.requestWord & 0xf)) < bytes) {
-            ++req.requestWord;
-        }
-        req.allocClass = TAddrClass::Data;
-        auto resp = taddr.tryAllocAtRobHead(req);
-        EXPECT_EQ(resp.status, LpuStatus::Accept);
-        EXPECT_TRUE(resp.taddr.validBits());
-        commitControlModules();
-        return resp.taddr;
+        return allocLdstTaddr(taddr, regGroup, tok, bytes);
     }
 
     RegGroupReservation
     acquireRegGroup(Token tok, RegGroupTensorOp op, uint8_t first_reg,
                     uint8_t regs)
     {
-        RegGroupAcquireReq acquire;
-        acquire.header = header(tok);
-        acquire.header.destModule = "RegGroupScoreboard";
-        acquire.acceptId = tok.bits;
-        acquire.provisionalToken = tok;
-        acquire.op = op;
-        acquire.regSpec.vbase = first_reg;
-        acquire.regSpec.elemCount = regs * 8;
-        acquire.regSpec.elemBytes = 1;
-        acquire.regSpec.vlenBytes = 8;
-        acquire.coverage.bits = ((1u << regs) - 1u) << first_reg;
-        auto acquire_resp = regGroup.tryAcquireTensor(acquire);
-        EXPECT_EQ(acquire_resp.status, LpuStatus::Accept);
-
-        RegGroupCommitAcceptReq commit;
-        commit.header = acquire.header;
-        commit.acceptId = acquire.acceptId;
-        commit.provisionalToken = tok;
-        commit.reservation = acquire_resp.reservation;
-        auto commit_resp = regGroup.commitAccept(commit);
-        EXPECT_EQ(commit_resp.status, LpuStatus::Accept);
-        commitControlModules();
-        return acquire_resp.reservation;
+        return acquireLdstRegGroup(
+            taddr, regGroup, tok, op, first_reg, regs);
     }
 
     void
@@ -366,6 +431,133 @@ TEST_F(LdstEngineSerializationTest, CheckpointRestoresIdleEngine)
     EXPECT_EQ(restored.drain(), DrainState::Drained);
     EXPECT_TRUE(restored_reg_group.activeLockSnapshot().empty());
     EXPECT_TRUE(restored_updates.empty());
+}
+
+TEST_F(LdstEngineSerializationTest, CheckpointRestoresCapturedTstPayload)
+{
+    statistics::Group stats_root{nullptr};
+    LpuStatsRoot shared_stats{&stats_root};
+    TAddrTable taddr{
+        "ldst_tst_checkpoint_source.taddr", TmemSize, &stats_root};
+    TmemSubsystem tmem{
+        "ldst_tst_checkpoint_source.tmem", TmemSize, &taddr,
+        &stats_root};
+    RegGroupScoreboard reg_group{
+        "ldst_tst_checkpoint_source.reggroup", &stats_root};
+    SimpleVrfAccess vrf{8};
+    std::vector<CompletionUpdateReq> updates;
+    LdstEngine engine{
+        "ldst_tst_checkpoint_source.engine", tmem, reg_group,
+        [&updates](const CompletionUpdateReq &req) {
+            updates.push_back(req);
+            CompletionUpdateResp resp;
+            resp.status = LpuStatus::Accept;
+            resp.header.status = LpuStatus::Accept;
+            resp.debugId = req.header.debugId;
+            return resp;
+        },
+        vrf, &stats_root};
+    tmem.setSharedStats(&shared_stats);
+    engine.setSharedStats(&shared_stats);
+
+    const auto tok = token(9);
+    const auto addr = allocLdstTaddr(taddr, reg_group, tok, 64);
+    auto reservation = acquireLdstRegGroup(
+        taddr, reg_group, tok, RegGroupTensorOp::Tst, 0, 1);
+    const std::vector<uint8_t> pattern{
+        0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38};
+    vrf.setRegBytes(0, pattern);
+
+    TmemAccessReq blocker;
+    blocker.header = header(tok);
+    blocker.op = TmemOp::Read;
+    blocker.accessKind = TmemAccessKind::TldRead;
+    blocker.taddr = addr;
+    blocker.bytes = 8;
+    blocker.layoutRow = tmemLinearLayoutRow();
+    blocker.clientId = TmemClientId::BackendUnitTest;
+    ASSERT_EQ(tmem.tryAccept(blocker).status, LpuStatus::Accept);
+
+    auto entry = makeEntry(tok, addr, reservation, LdstDirection::VrfToTmem);
+    ASSERT_EQ(engine.tryAccept(entry), LpuStatus::Accept);
+    engine.evaluate();
+    engine.commitTick();
+    ASSERT_TRUE(engine.busy());
+    ASSERT_TRUE(engine.activeVisibility().sourceCaptured);
+    ASSERT_FALSE(engine.activeVisibility().tmemWriteVisible);
+    ASSERT_EQ(engine.drain(), DrainState::Draining);
+
+    ASSERT_TRUE(tmem.takeResp(TmemClientId::BackendUnitTest).has_value());
+    tmem.commitTick();
+    commitControlModules(taddr, reg_group);
+    ASSERT_EQ(engine.drain(), DrainState::Drained);
+
+    {
+        std::ofstream cp(getCptPath());
+        Serializable::ScopedCheckpointSection scs(cp, "LdstEngine");
+        engine.serialize(cp);
+    }
+
+    statistics::Group restored_stats{nullptr};
+    LpuStatsRoot restored_shared_stats{&restored_stats};
+    TAddrTable restored_taddr{
+        "ldst_tst_checkpoint_restored.taddr", TmemSize, &restored_stats};
+    TmemSubsystem restored_tmem{
+        "ldst_tst_checkpoint_restored.tmem", TmemSize, &restored_taddr,
+        &restored_stats};
+    RegGroupScoreboard restored_reg_group{
+        "ldst_tst_checkpoint_restored.reggroup", &restored_stats};
+    SimpleVrfAccess restored_vrf{8};
+    std::vector<CompletionUpdateReq> restored_updates;
+    LdstEngine restored{
+        "ldst_tst_checkpoint_restored.engine", restored_tmem,
+        restored_reg_group,
+        [&restored_updates](const CompletionUpdateReq &req) {
+            restored_updates.push_back(req);
+            CompletionUpdateResp resp;
+            resp.status = LpuStatus::Accept;
+            resp.header.status = LpuStatus::Accept;
+            resp.debugId = req.header.debugId;
+            return resp;
+        },
+        restored_vrf, &restored_stats};
+    restored_tmem.setSharedStats(&restored_shared_stats);
+    restored.setSharedStats(&restored_shared_stats);
+
+    const auto restored_addr = allocLdstTaddr(
+        restored_taddr, restored_reg_group, tok, 64);
+    ASSERT_EQ(restored_addr.bits, addr.bits);
+    auto restored_reservation = acquireLdstRegGroup(
+        restored_taddr, restored_reg_group, tok, RegGroupTensorOp::Tst, 0, 1);
+    markLdstSourceCaptured(
+        restored_taddr, restored_reg_group, tok, restored_reservation);
+    restored_vrf.setRegBytes(
+        0, {0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee});
+
+    {
+        CheckpointIn cp(getDirName());
+        Serializable::ScopedCheckpointSection scs(cp, "LdstEngine");
+        restored.unserialize(cp);
+    }
+
+    ASSERT_TRUE(restored.busy());
+    ASSERT_TRUE(restored.activeVisibility().sourceCaptured);
+    ASSERT_EQ(restored.drain(), DrainState::Drained);
+
+    restored.evaluate();
+    ASSERT_EQ(restored.drain(), DrainState::Draining);
+    restored_tmem.commitTick();
+    restored.evaluate();
+    restored.commitTick();
+    commitControlModules(restored_taddr, restored_reg_group);
+
+    EXPECT_FALSE(restored.busy());
+    EXPECT_FALSE(restored.hasSerializableLiveState());
+    EXPECT_EQ(restored.drain(), DrainState::Drained);
+    EXPECT_EQ(readTmemBytes(restored_tmem, tok, restored_addr, 8), pattern);
+    ASSERT_EQ(restored_updates.size(), 2);
+    EXPECT_EQ(restored_updates[0].kind, CompletionUpdateKind::ExecDone);
+    EXPECT_EQ(restored_updates[1].kind, CompletionUpdateKind::VisDoneOk);
 }
 
 } // namespace gem5::lpu

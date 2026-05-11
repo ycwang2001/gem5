@@ -1,10 +1,12 @@
 #include "lpu/ldst/ldst_engine.hh"
 
 #include <algorithm>
+#include <string>
 
 #include "base/logging.hh"
 #include "base/trace.hh"
 #include "debug/LpuLDST.hh"
+#include "sim/serialize.hh"
 
 namespace gem5::lpu
 {
@@ -18,6 +20,309 @@ const char *
 dirName(LdstDirection dir)
 {
     return dir == LdstDirection::TmemToVrf ? "tld" : "tst";
+}
+
+void
+serializeDebugId(CheckpointOut &cp, const std::string &prefix,
+                 const DebugId &debug_id)
+{
+    paramOut(cp, prefix + "Tid", debug_id.tid);
+    paramOut(cp, prefix + "SeqNum", debug_id.seqNum);
+    paramOut(cp, prefix + "TokenBits", debug_id.tokenBits);
+    paramOut(cp, prefix + "DescriptorId", debug_id.descriptorId);
+    paramOut(cp, prefix + "ModuleId", debug_id.moduleId);
+}
+
+DebugId
+unserializeDebugId(CheckpointIn &cp, const std::string &prefix)
+{
+    DebugId debug_id;
+    paramIn(cp, prefix + "Tid", debug_id.tid);
+    paramIn(cp, prefix + "SeqNum", debug_id.seqNum);
+    paramIn(cp, prefix + "TokenBits", debug_id.tokenBits);
+    paramIn(cp, prefix + "DescriptorId", debug_id.descriptorId);
+    paramIn(cp, prefix + "ModuleId", debug_id.moduleId);
+    return debug_id;
+}
+
+void
+serializeHeader(CheckpointOut &cp, const std::string &prefix,
+                const LpuReqHeader &header)
+{
+    const uint64_t lifetime = static_cast<uint64_t>(header.lifetime);
+    const uint64_t ownership = static_cast<uint64_t>(header.ownership);
+    const uint64_t backpressure = static_cast<uint64_t>(
+        header.backpressure);
+    paramOut(cp, prefix + "Lifetime", lifetime);
+    paramOut(cp, prefix + "Ownership", ownership);
+    paramOut(cp, prefix + "ReadyTick", header.readyTick);
+    paramOut(cp, prefix + "DeadlineTick", header.deadlineTick);
+    paramOut(cp, prefix + "Tid", header.tid);
+    paramOut(cp, prefix + "ContextId", header.contextId);
+    paramOut(cp, prefix + "SeqNum", header.seqNum);
+    paramOut(cp, prefix + "Backpressure", backpressure);
+    serializeDebugId(cp, prefix + "Debug", header.debugId);
+}
+
+LpuReqHeader
+unserializeHeader(CheckpointIn &cp, const std::string &prefix)
+{
+    LpuReqHeader header;
+    uint64_t lifetime = 0;
+    uint64_t ownership = 0;
+    uint64_t backpressure = 0;
+    paramIn(cp, prefix + "Lifetime", lifetime);
+    paramIn(cp, prefix + "Ownership", ownership);
+    paramIn(cp, prefix + "ReadyTick", header.readyTick);
+    paramIn(cp, prefix + "DeadlineTick", header.deadlineTick);
+    paramIn(cp, prefix + "Tid", header.tid);
+    paramIn(cp, prefix + "ContextId", header.contextId);
+    paramIn(cp, prefix + "SeqNum", header.seqNum);
+    paramIn(cp, prefix + "Backpressure", backpressure);
+    header.debugId = unserializeDebugId(cp, prefix + "Debug");
+    header.sourceModule = "LdstEngineCheckpoint";
+    header.destModule = "LdstEngine";
+    header.lifetime = static_cast<PayloadLifetime>(lifetime);
+    header.ownership = static_cast<PayloadOwnership>(ownership);
+    header.copyMovePolicy = "restore-ldst-payload";
+    header.backpressure = static_cast<LpuBackpressureClass>(backpressure);
+    return header;
+}
+
+void
+serializeReservation(CheckpointOut &cp, const std::string &prefix,
+                     const RegGroupReservation &reservation)
+{
+    const uint64_t op = static_cast<uint64_t>(reservation.op);
+    const uint64_t state = static_cast<uint64_t>(reservation.state);
+    paramOut(cp, prefix + "AcceptId", reservation.acceptId);
+    paramOut(cp, prefix + "Token", reservation.provisionalToken.bits);
+    paramOut(cp, prefix + "Op", op);
+    paramOut(cp, prefix + "Coverage", reservation.coverage.bits);
+    paramOut(cp, prefix + "State", state);
+    serializeDebugId(cp, prefix + "Debug", reservation.debugId);
+}
+
+RegGroupReservation
+unserializeReservation(CheckpointIn &cp, const std::string &prefix)
+{
+    RegGroupReservation reservation;
+    uint64_t op = 0;
+    uint64_t state = 0;
+    paramIn(cp, prefix + "AcceptId", reservation.acceptId);
+    paramIn(cp, prefix + "Token", reservation.provisionalToken.bits);
+    paramIn(cp, prefix + "Op", op);
+    paramIn(cp, prefix + "Coverage", reservation.coverage.bits);
+    paramIn(cp, prefix + "State", state);
+    reservation.debugId = unserializeDebugId(cp, prefix + "Debug");
+    reservation.op = static_cast<RegGroupTensorOp>(op);
+    reservation.state = static_cast<TfeReservationState>(state);
+    return reservation;
+}
+
+void
+serializeVrfSchema(CheckpointOut &cp, const std::string &prefix,
+                   const VrfPayloadSchema &schema)
+{
+    const uint64_t dtype = static_cast<uint64_t>(schema.dtype);
+    const uint64_t lane_order = static_cast<uint64_t>(schema.laneOrder);
+    paramOut(cp, prefix + "Vbase", schema.vbase);
+    paramOut(cp, prefix + "FirstReg", schema.firstReg);
+    paramOut(cp, prefix + "RegCount", schema.regCount);
+    paramOut(cp, prefix + "ElemCount", schema.elemCount);
+    paramOut(cp, prefix + "Dtype", dtype);
+    paramOut(cp, prefix + "LaneOrder", lane_order);
+    paramOut(cp, prefix + "BytesPerElement", schema.bytesPerElement);
+    paramOut(cp, prefix + "VlenBytes", schema.vlenBytes);
+    paramOut(cp, prefix + "ZeroFillInactiveTail",
+             schema.zeroFillInactiveTail);
+}
+
+VrfPayloadSchema
+unserializeVrfSchema(CheckpointIn &cp, const std::string &prefix)
+{
+    VrfPayloadSchema schema;
+    uint64_t dtype = 0;
+    uint64_t lane_order = 0;
+    paramIn(cp, prefix + "Vbase", schema.vbase);
+    paramIn(cp, prefix + "FirstReg", schema.firstReg);
+    paramIn(cp, prefix + "RegCount", schema.regCount);
+    paramIn(cp, prefix + "ElemCount", schema.elemCount);
+    paramIn(cp, prefix + "Dtype", dtype);
+    paramIn(cp, prefix + "LaneOrder", lane_order);
+    paramIn(cp, prefix + "BytesPerElement", schema.bytesPerElement);
+    paramIn(cp, prefix + "VlenBytes", schema.vlenBytes);
+    paramIn(cp, prefix + "ZeroFillInactiveTail",
+            schema.zeroFillInactiveTail);
+    schema.dtype = static_cast<LdstDType>(dtype);
+    schema.laneOrder = static_cast<LdstLaneOrder>(lane_order);
+    return schema;
+}
+
+void
+serializeLdstDescriptor(CheckpointOut &cp, const std::string &prefix,
+                        const LdstQueueEntry::DescriptorSnapshot &desc)
+{
+    const uint64_t dir = static_cast<uint64_t>(desc.dir);
+    const uint64_t redop = static_cast<uint64_t>(desc.redop);
+    const uint64_t pack_mode = static_cast<uint64_t>(desc.packMode);
+    const uint64_t dtype = static_cast<uint64_t>(desc.dtype);
+    const uint64_t lane_order = static_cast<uint64_t>(desc.laneOrder);
+    arrayParamOut(cp, prefix + "RawDesc", desc.rawDesc);
+    paramOut(cp, prefix + "Dir", dir);
+    paramOut(cp, prefix + "Redop", redop);
+    paramOut(cp, prefix + "PackMode", pack_mode);
+    paramOut(cp, prefix + "SplitEnable", desc.splitEnable);
+    paramOut(cp, prefix + "HalfSplitOffset", desc.halfSplitOffset);
+    paramOut(cp, prefix + "Taddr", desc.taddr.bits);
+    paramOut(cp, prefix + "TOffset", desc.tOffset);
+    paramOut(cp, prefix + "ElemCount", desc.elemCount);
+    paramOut(cp, prefix + "Dtype", dtype);
+    paramOut(cp, prefix + "LaneOrder", lane_order);
+    paramOut(cp, prefix + "ElemStride", desc.elemStride);
+    paramOut(cp, prefix + "DebugField", desc.debugField);
+}
+
+LdstQueueEntry::DescriptorSnapshot
+unserializeLdstDescriptor(CheckpointIn &cp, const std::string &prefix)
+{
+    LdstQueueEntry::DescriptorSnapshot desc;
+    uint64_t dir = 0;
+    uint64_t redop = 0;
+    uint64_t pack_mode = 0;
+    uint64_t dtype = 0;
+    uint64_t lane_order = 0;
+    arrayParamIn(cp, prefix + "RawDesc", desc.rawDesc.data(),
+                 desc.rawDesc.size());
+    paramIn(cp, prefix + "Dir", dir);
+    paramIn(cp, prefix + "Redop", redop);
+    paramIn(cp, prefix + "PackMode", pack_mode);
+    paramIn(cp, prefix + "SplitEnable", desc.splitEnable);
+    paramIn(cp, prefix + "HalfSplitOffset", desc.halfSplitOffset);
+    paramIn(cp, prefix + "Taddr", desc.taddr.bits);
+    paramIn(cp, prefix + "TOffset", desc.tOffset);
+    paramIn(cp, prefix + "ElemCount", desc.elemCount);
+    paramIn(cp, prefix + "Dtype", dtype);
+    paramIn(cp, prefix + "LaneOrder", lane_order);
+    paramIn(cp, prefix + "ElemStride", desc.elemStride);
+    paramIn(cp, prefix + "DebugField", desc.debugField);
+    desc.dir = static_cast<LdstDirection>(dir);
+    desc.redop = static_cast<LdstRedOp>(redop);
+    desc.packMode = static_cast<LdstPackMode>(pack_mode);
+    desc.dtype = static_cast<LdstDType>(dtype);
+    desc.laneOrder = static_cast<LdstLaneOrder>(lane_order);
+    return desc;
+}
+
+void
+serializeLdstEntry(CheckpointOut &cp, const std::string &prefix,
+                   const LdstQueueEntry &entry)
+{
+    serializeHeader(cp, prefix + "Header", entry.header);
+    paramOut(cp, prefix + "Token", entry.token.bits);
+    paramOut(cp, prefix + "DescriptorId", entry.descriptorId);
+    serializeLdstDescriptor(cp, prefix + "Desc", entry.desc);
+    serializeVrfSchema(cp, prefix + "VrfSchema", entry.vrfSchema);
+    serializeReservation(cp, prefix + "Reservation", entry.reservation);
+    paramOut(cp, prefix + "TmemRange", entry.tmemRange);
+}
+
+LdstQueueEntry
+unserializeLdstEntry(CheckpointIn &cp, const std::string &prefix)
+{
+    LdstQueueEntry entry;
+    entry.header = unserializeHeader(cp, prefix + "Header");
+    paramIn(cp, prefix + "Token", entry.token.bits);
+    paramIn(cp, prefix + "DescriptorId", entry.descriptorId);
+    entry.desc = unserializeLdstDescriptor(cp, prefix + "Desc");
+    entry.vrfSchema = unserializeVrfSchema(cp, prefix + "VrfSchema");
+    entry.reservation = unserializeReservation(cp, prefix + "Reservation");
+    paramIn(cp, prefix + "TmemRange", entry.tmemRange);
+    return entry;
+}
+
+void
+serializeVrfReadPayload(CheckpointOut &cp, const std::string &prefix,
+                        const VrfReadPayload &payload)
+{
+    const uint64_t ownership = static_cast<uint64_t>(payload.ownership);
+    serializeVrfSchema(cp, prefix + "Schema", payload.schema);
+    arrayParamOut(cp, prefix + "Bytes", payload.bytes);
+    paramOut(cp, prefix + "Ownership", ownership);
+    serializeDebugId(cp, prefix + "Debug", payload.debugId);
+}
+
+VrfReadPayload
+unserializeVrfReadPayload(CheckpointIn &cp, const std::string &prefix)
+{
+    VrfReadPayload payload;
+    uint64_t ownership = 0;
+    payload.schema = unserializeVrfSchema(cp, prefix + "Schema");
+    arrayParamIn(cp, prefix + "Bytes", payload.bytes);
+    paramIn(cp, prefix + "Ownership", ownership);
+    payload.debugId = unserializeDebugId(cp, prefix + "Debug");
+    payload.ownership = static_cast<PayloadOwnership>(ownership);
+    return payload;
+}
+
+void
+serializeVrfWritePayload(CheckpointOut &cp, const std::string &prefix,
+                         const VrfWritePayload &payload)
+{
+    const uint64_t ownership = static_cast<uint64_t>(payload.ownership);
+    std::vector<uint64_t> element_valid;
+    element_valid.reserve(payload.elementValid.size());
+    for (const auto valid : payload.elementValid) {
+        element_valid.push_back(valid ? 1 : 0);
+    }
+    serializeVrfSchema(cp, prefix + "Schema", payload.schema);
+    arrayParamOut(cp, prefix + "Bytes", payload.bytes);
+    arrayParamOut(cp, prefix + "ElementValid", element_valid);
+    paramOut(cp, prefix + "Ownership", ownership);
+    serializeDebugId(cp, prefix + "Debug", payload.debugId);
+}
+
+VrfWritePayload
+unserializeVrfWritePayload(CheckpointIn &cp, const std::string &prefix)
+{
+    VrfWritePayload payload;
+    uint64_t ownership = 0;
+    std::vector<uint64_t> element_valid;
+    payload.schema = unserializeVrfSchema(cp, prefix + "Schema");
+    arrayParamIn(cp, prefix + "Bytes", payload.bytes);
+    arrayParamIn(cp, prefix + "ElementValid", element_valid);
+    paramIn(cp, prefix + "Ownership", ownership);
+    payload.debugId = unserializeDebugId(cp, prefix + "Debug");
+    payload.ownership = static_cast<PayloadOwnership>(ownership);
+    payload.elementValid.clear();
+    payload.elementValid.reserve(element_valid.size());
+    for (const auto valid : element_valid) {
+        payload.elementValid.push_back(valid != 0);
+    }
+    return payload;
+}
+
+void
+serializeVrfWriteToken(CheckpointOut &cp, const std::string &prefix,
+                       const VrfWriteToken &token)
+{
+    serializeHeader(cp, prefix + "Header", token.header);
+    paramOut(cp, prefix + "Token", token.token.bits);
+    serializeReservation(cp, prefix + "Reservation", token.reservation);
+    paramOut(cp, prefix + "WriteSeq", token.writeSeq);
+    serializeDebugId(cp, prefix + "Debug", token.debugId);
+}
+
+VrfWriteToken
+unserializeVrfWriteToken(CheckpointIn &cp, const std::string &prefix)
+{
+    VrfWriteToken token;
+    token.header = unserializeHeader(cp, prefix + "Header");
+    paramIn(cp, prefix + "Token", token.token.bits);
+    token.reservation = unserializeReservation(cp, prefix + "Reservation");
+    paramIn(cp, prefix + "WriteSeq", token.writeSeq);
+    token.debugId = unserializeDebugId(cp, prefix + "Debug");
+    return token;
 }
 
 } // namespace
@@ -606,18 +911,66 @@ LdstEngine::commitTick()
 DrainState
 LdstEngine::drain()
 {
-    return (pendingCommit.active || active.has_value()) ?
-        DrainState::Draining : DrainState::Drained;
+    if (pendingCommit.active || tmem.hasPendingCommit()) {
+        return DrainState::Draining;
+    }
+    if (active && active->stage == Stage::TldVisible) {
+        return DrainState::Draining;
+    }
+    return DrainState::Drained;
 }
 
 void
 LdstEngine::serialize(CheckpointOut &cp) const
 {
+    fatal_if(pendingCommit.active,
+             "%s cannot serialize uncommitted LDST stats state\n",
+             engineName.c_str());
+    fatal_if(tmem.hasPendingCommit(),
+             "%s cannot serialize LDST while TMEM has a pending commit\n",
+             engineName.c_str());
     const bool hasActive = active.has_value();
     paramOut(cp, "ldstHasActive", hasActive);
-    fatal_if(hasActive,
-             "%s cannot serialize active LDST payload state yet\n",
+    if (!hasActive) {
+        return;
+    }
+    fatal_if(active->stage == Stage::TldVisible,
+             "%s cannot serialize in-flight LDST VRF write state\n",
              engineName.c_str());
+
+    const uint64_t stage = static_cast<uint64_t>(active->stage);
+    const uint64_t fault_error = static_cast<uint64_t>(active->fault.error);
+    paramOut(cp, "ldstActiveStage", stage);
+    paramOut(cp, "ldstActiveAttemptId", active->attemptId);
+    serializeLdstEntry(cp, "ldstActiveEntry", active->entry);
+    paramOut(cp, "ldstActiveCursorIssuedBytes",
+             active->cursor.issuedBytes);
+    paramOut(cp, "ldstActiveCursorCompletedBytes",
+             active->cursor.completedBytes);
+    paramOut(cp, "ldstActiveCursorReplayCount",
+             active->cursor.replayCount);
+    paramOut(cp, "ldstActiveFaultError", fault_error);
+    paramOut(cp, "ldstActiveFaultLatched", active->fault.latched);
+    paramOut(cp, "ldstActiveSourceCaptured",
+             active->visibility.sourceCaptured);
+    paramOut(cp, "ldstActiveVrfWriteIssued",
+             active->visibility.vrfWriteIssued);
+    paramOut(cp, "ldstActiveVrfWriteVisible",
+             active->visibility.vrfWriteVisible);
+    paramOut(cp, "ldstActiveTmemWriteVisible",
+             active->visibility.tmemWriteVisible);
+    paramOut(cp, "ldstActiveRegGroupReleased",
+             active->visibility.regGroupReleased);
+    paramOut(cp, "ldstActiveCompletionExecDone",
+             active->visibility.completionExecDone);
+    paramOut(cp, "ldstActiveCompletionVisDone",
+             active->visibility.completionVisDone);
+    serializeVrfReadPayload(cp, "ldstActiveCaptured", active->captured);
+    serializeVrfWritePayload(cp, "ldstActiveWritePayload",
+                             active->writePayload);
+    serializeVrfWriteToken(cp, "ldstActiveWriteToken",
+                           active->writeToken);
+    arrayParamOut(cp, "ldstActiveTmemBytes", active->tmemBytes);
 }
 
 void
@@ -625,9 +978,63 @@ LdstEngine::unserialize(CheckpointIn &cp)
 {
     bool hasActive = false;
     paramIn(cp, "ldstHasActive", hasActive);
-    fatal_if(hasActive,
-             "%s restored checkpoint contains unsupported active LDST\n",
+    active.reset();
+    pendingCommit = PendingCommit{};
+    if (!hasActive) {
+        return;
+    }
+
+    WorkItem work;
+    uint64_t stage = 0;
+    uint64_t fault_error = 0;
+    paramIn(cp, "ldstActiveStage", stage);
+    paramIn(cp, "ldstActiveAttemptId", work.attemptId);
+    work.entry = unserializeLdstEntry(cp, "ldstActiveEntry");
+    paramIn(cp, "ldstActiveCursorIssuedBytes",
+            work.cursor.issuedBytes);
+    paramIn(cp, "ldstActiveCursorCompletedBytes",
+            work.cursor.completedBytes);
+    paramIn(cp, "ldstActiveCursorReplayCount",
+            work.cursor.replayCount);
+    paramIn(cp, "ldstActiveFaultError", fault_error);
+    paramIn(cp, "ldstActiveFaultLatched", work.fault.latched);
+    paramIn(cp, "ldstActiveSourceCaptured",
+            work.visibility.sourceCaptured);
+    paramIn(cp, "ldstActiveVrfWriteIssued",
+            work.visibility.vrfWriteIssued);
+    paramIn(cp, "ldstActiveVrfWriteVisible",
+            work.visibility.vrfWriteVisible);
+    paramIn(cp, "ldstActiveTmemWriteVisible",
+            work.visibility.tmemWriteVisible);
+    paramIn(cp, "ldstActiveRegGroupReleased",
+            work.visibility.regGroupReleased);
+    paramIn(cp, "ldstActiveCompletionExecDone",
+            work.visibility.completionExecDone);
+    paramIn(cp, "ldstActiveCompletionVisDone",
+            work.visibility.completionVisDone);
+    work.captured = unserializeVrfReadPayload(cp, "ldstActiveCaptured");
+    work.writePayload = unserializeVrfWritePayload(
+        cp, "ldstActiveWritePayload");
+    work.writeToken = unserializeVrfWriteToken(cp, "ldstActiveWriteToken");
+    arrayParamIn(cp, "ldstActiveTmemBytes", work.tmemBytes);
+
+    fatal_if(stage == static_cast<uint64_t>(Stage::Idle) ||
+             stage > static_cast<uint64_t>(Stage::Terminal) ||
+             stage == static_cast<uint64_t>(Stage::TldVisible),
+             "%s restored checkpoint contains invalid active LDST stage %llu\n",
+             engineName.c_str(), static_cast<unsigned long long>(stage));
+    work.stage = static_cast<Stage>(stage);
+    work.fault.error = static_cast<LpuErrorCode>(fault_error);
+    work.entry.header.sourceModule = "LdstEngineCheckpoint";
+    work.entry.header.destModule = "LdstEngine";
+    work.entry.header.lifetime = PayloadLifetime::UntilTerminal;
+    work.entry.header.ownership = PayloadOwnership::CopiedBytes;
+    work.entry.header.copyMovePolicy = "restore-ldst-payload";
+
+    fatal_if(!validEntry(work.entry),
+             "%s restored checkpoint contains invalid active LDST entry\n",
              engineName.c_str());
+    active = std::move(work);
 }
 
 } // namespace gem5::lpu
