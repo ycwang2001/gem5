@@ -11,6 +11,23 @@
 namespace gem5::lpu
 {
 
+namespace
+{
+
+bool
+missingString(const char *value)
+{
+    return value == nullptr || value[0] == '\0';
+}
+
+bool
+hasDebugId(const DebugId &debug_id)
+{
+    return debug_id.tid != InvalidThreadID;
+}
+
+} // namespace
+
 LpuTraceConfig
 makeLpuTraceConfig(
     bool enabled, const std::string &format, bool include_payload_digest,
@@ -30,36 +47,60 @@ LpuTraceSink::LpuTraceSink(const LpuTraceConfig &cfg)
 {
 }
 
+bool
+LpuTraceSink::validateRecord(const LpuTraceRecord &record) const
+{
+    return !missingString(record.event.module) &&
+        !missingString(record.event.event) &&
+        hasDebugId(record.event.debugId);
+}
+
+void
+LpuTraceSink::accountDroppedRecord(LpuTraceSinkResp &resp)
+{
+    ++nextTraceSeq;
+    ++droppedRecords;
+    if (config.enableCsv) {
+        ++csvDropped;
+    }
+    if (config.enableJson || (!config.enableCsv && !config.enableJson)) {
+        ++jsonDropped;
+    }
+    resp.droppedRecords = 1;
+}
+
 LpuTraceSinkResp
 LpuTraceSink::emitTrace(const LpuTraceRecord &record)
 {
     LpuTraceSinkResp resp;
     resp.header.sourceModule = "LpuTraceSink";
     resp.header.destModule = record.event.module;
+    resp.header.lifetime = PayloadLifetime::EvaluateOnly;
+    resp.header.ownership = PayloadOwnership::CopiedBytes;
+    resp.header.copyMovePolicy = "bounded-preview-copy";
+    resp.header.tid = record.event.tid;
+    resp.header.seqNum = record.event.seqNum;
+    resp.header.debugId = record.event.debugId;
     resp.header.status = LpuStatus::DoneOk;
     resp.header.error = LpuErrorCode::None;
 
+    if (!validateRecord(record)) {
+        accountDroppedRecord(resp);
+        resp.status = LpuStatus::Reject;
+        resp.error = LpuErrorCode::InvalidDescriptor;
+        resp.header.status = resp.status;
+        resp.header.error = resp.error;
+        return resp;
+    }
+
     const bool enabled = config.enableCsv || config.enableJson;
     if (!enabled) {
-        ++droppedRecords;
-        if (config.enableCsv) {
-            ++csvDropped;
-        } else {
-            ++jsonDropped;
-        }
-        resp.droppedRecords = 1;
+        accountDroppedRecord(resp);
         return resp;
     }
 
     if (queue.size() >= config.maxQueuedRecords) {
-        ++droppedRecords;
-        if (config.enableCsv) {
-            ++csvDropped;
-        }
-        if (config.enableJson) {
-            ++jsonDropped;
-        }
-        resp.droppedRecords = 1;
+        accountDroppedRecord(resp);
         return resp;
     }
 

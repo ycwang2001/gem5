@@ -92,6 +92,9 @@ class LpuTraceSink : public Serializable
     void unserialize(CheckpointIn &cp) override;
 
   private:
+    bool validateRecord(const LpuTraceRecord &record) const;
+    void accountDroppedRecord(LpuTraceSinkResp &resp);
+
     LpuTraceConfig config;
     uint64_t nextTraceSeq = 0;
     uint64_t emittedRecords = 0;

@@ -136,8 +136,28 @@ TEST(LpuTraceSinkTest, NonBlockingDropAndConfigScrub)
     EXPECT_EQ(second.acceptedRecords, 0);
     EXPECT_EQ(second.droppedRecords, 1);
     EXPECT_EQ(sink.dropped(), 1);
+    EXPECT_EQ(sink.nextSeq(), 2);
 
     EXPECT_TRUE(sink.flush());
+    EXPECT_EQ(sink.drain(), DrainState::Drained);
+}
+
+TEST(LpuTraceSinkTest, RejectsMissingRequiredFields)
+{
+    auto config = makeLpuTraceConfig(true, "jsonl", true, false, 2);
+    LpuTraceSink sink{config};
+
+    auto missing_debug = traceRecord();
+    missing_debug.event.debugId = {};
+    auto resp = sink.emitTrace(missing_debug);
+
+    EXPECT_EQ(resp.status, LpuStatus::Reject);
+    EXPECT_EQ(resp.error, LpuErrorCode::InvalidDescriptor);
+    EXPECT_EQ(resp.acceptedRecords, 0);
+    EXPECT_EQ(resp.droppedRecords, 1);
+    EXPECT_EQ(sink.emitted(), 0);
+    EXPECT_EQ(sink.dropped(), 1);
+    EXPECT_EQ(sink.nextSeq(), 1);
     EXPECT_EQ(sink.drain(), DrainState::Drained);
 }
 
