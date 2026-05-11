@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <string>
 
 #include "base/logging.hh"
 #include "base/trace.hh"
@@ -20,6 +21,346 @@ uint64_t
 errorIndex(LpuErrorCode error)
 {
     return static_cast<uint64_t>(error);
+}
+
+void
+serializeDebugId(CheckpointOut &cp, const std::string &prefix,
+                 const DebugId &debug_id)
+{
+    paramOut(cp, prefix + "Tid", debug_id.tid);
+    paramOut(cp, prefix + "SeqNum", debug_id.seqNum);
+    paramOut(cp, prefix + "TokenBits", debug_id.tokenBits);
+    paramOut(cp, prefix + "DescriptorId", debug_id.descriptorId);
+    paramOut(cp, prefix + "ModuleId", debug_id.moduleId);
+}
+
+DebugId
+unserializeDebugId(CheckpointIn &cp, const std::string &prefix)
+{
+    DebugId debug_id;
+    paramIn(cp, prefix + "Tid", debug_id.tid);
+    paramIn(cp, prefix + "SeqNum", debug_id.seqNum);
+    paramIn(cp, prefix + "TokenBits", debug_id.tokenBits);
+    paramIn(cp, prefix + "DescriptorId", debug_id.descriptorId);
+    paramIn(cp, prefix + "ModuleId", debug_id.moduleId);
+    return debug_id;
+}
+
+void
+serializeHeader(CheckpointOut &cp, const std::string &prefix,
+                const LpuReqHeader &header)
+{
+    const uint64_t lifetime = static_cast<uint64_t>(header.lifetime);
+    const uint64_t ownership = static_cast<uint64_t>(header.ownership);
+    const uint64_t backpressure = static_cast<uint64_t>(
+        header.backpressure);
+    paramOut(cp, prefix + "Lifetime", lifetime);
+    paramOut(cp, prefix + "Ownership", ownership);
+    paramOut(cp, prefix + "ReadyTick", header.readyTick);
+    paramOut(cp, prefix + "DeadlineTick", header.deadlineTick);
+    paramOut(cp, prefix + "Tid", header.tid);
+    paramOut(cp, prefix + "ContextId", header.contextId);
+    paramOut(cp, prefix + "SeqNum", header.seqNum);
+    paramOut(cp, prefix + "Backpressure", backpressure);
+    serializeDebugId(cp, prefix + "Debug", header.debugId);
+}
+
+LpuReqHeader
+unserializeHeader(CheckpointIn &cp, const std::string &prefix)
+{
+    LpuReqHeader header;
+    uint64_t lifetime = 0;
+    uint64_t ownership = 0;
+    uint64_t backpressure = 0;
+    paramIn(cp, prefix + "Lifetime", lifetime);
+    paramIn(cp, prefix + "Ownership", ownership);
+    paramIn(cp, prefix + "ReadyTick", header.readyTick);
+    paramIn(cp, prefix + "DeadlineTick", header.deadlineTick);
+    paramIn(cp, prefix + "Tid", header.tid);
+    paramIn(cp, prefix + "ContextId", header.contextId);
+    paramIn(cp, prefix + "SeqNum", header.seqNum);
+    paramIn(cp, prefix + "Backpressure", backpressure);
+    header.debugId = unserializeDebugId(cp, prefix + "Debug");
+    header.sourceModule = "DmaEngineCheckpoint";
+    header.destModule = "DmaEngine";
+    header.lifetime = static_cast<PayloadLifetime>(lifetime);
+    header.ownership = static_cast<PayloadOwnership>(ownership);
+    header.copyMovePolicy = "restore-dma-payload";
+    header.backpressure = static_cast<LpuBackpressureClass>(backpressure);
+    return header;
+}
+
+void
+serializeLayoutRow(CheckpointOut &cp, const std::string &prefix,
+                   const LayoutRow &row)
+{
+    const uint64_t layout_row_id = static_cast<uint64_t>(row.layoutRowId);
+    const uint64_t layout_kind = static_cast<uint64_t>(row.layoutKind);
+    const uint64_t swizzle_mode = static_cast<uint64_t>(row.swizzleMode);
+    const uint64_t packet_mode = static_cast<uint64_t>(row.packetMode);
+    const uint64_t packet_phase_mode =
+        static_cast<uint64_t>(row.packetPhaseMode);
+    paramOut(cp, prefix + "LayoutRowId", layout_row_id);
+    paramOut(cp, prefix + "LayoutKind", layout_kind);
+    paramOut(cp, prefix + "SwizzleMode", swizzle_mode);
+    paramOut(cp, prefix + "PacketMode", packet_mode);
+    paramOut(cp, prefix + "PacketPhaseMode", packet_phase_mode);
+    paramOut(cp, prefix + "SchedulePhase", row.schedulePhase);
+    paramOut(cp, prefix + "AtomSizeBytes", row.atomSizeBytes);
+    paramOut(cp, prefix + "RowBytes", row.rowBytes);
+    paramOut(cp, prefix + "RowStride", row.rowStride);
+    paramOut(cp, prefix + "PanelStride", row.panelStride);
+    paramOut(cp, prefix + "AffectsSourceContract",
+             row.affectsSourceContract);
+    paramOut(cp, prefix + "AffectsBeatization", row.affectsBeatization);
+    paramOut(cp, prefix + "AffectsSinkLayout", row.affectsSinkLayout);
+}
+
+LayoutRow
+unserializeLayoutRow(CheckpointIn &cp, const std::string &prefix)
+{
+    LayoutRow row;
+    uint64_t layout_row_id = 0;
+    uint64_t layout_kind = 0;
+    uint64_t swizzle_mode = 0;
+    uint64_t packet_mode = 0;
+    uint64_t packet_phase_mode = 0;
+    paramIn(cp, prefix + "LayoutRowId", layout_row_id);
+    paramIn(cp, prefix + "LayoutKind", layout_kind);
+    paramIn(cp, prefix + "SwizzleMode", swizzle_mode);
+    paramIn(cp, prefix + "PacketMode", packet_mode);
+    paramIn(cp, prefix + "PacketPhaseMode", packet_phase_mode);
+    paramIn(cp, prefix + "SchedulePhase", row.schedulePhase);
+    paramIn(cp, prefix + "AtomSizeBytes", row.atomSizeBytes);
+    paramIn(cp, prefix + "RowBytes", row.rowBytes);
+    paramIn(cp, prefix + "RowStride", row.rowStride);
+    paramIn(cp, prefix + "PanelStride", row.panelStride);
+    paramIn(cp, prefix + "AffectsSourceContract",
+            row.affectsSourceContract);
+    paramIn(cp, prefix + "AffectsBeatization", row.affectsBeatization);
+    paramIn(cp, prefix + "AffectsSinkLayout", row.affectsSinkLayout);
+    row.layoutRowId = static_cast<LayoutRowId>(layout_row_id);
+    row.layoutKind = static_cast<LayoutKind>(layout_kind);
+    row.swizzleMode = static_cast<SwizzleMode>(swizzle_mode);
+    row.packetMode = static_cast<PacketMode>(packet_mode);
+    row.packetPhaseMode = static_cast<PacketPhaseMode>(packet_phase_mode);
+    return row;
+}
+
+void
+serializeDmaDescriptor(CheckpointOut &cp, const std::string &prefix,
+                       const DmaQueueEntry::DescriptorSnapshot &desc)
+{
+    const uint64_t dir = static_cast<uint64_t>(desc.dir);
+    const uint64_t swizzle_mode = static_cast<uint64_t>(desc.swizzleMode);
+    const uint64_t accepted_fault = static_cast<uint64_t>(
+        desc.acceptedFault);
+    arrayParamOut(cp, prefix + "RawDescExtBytes", desc.rawDescExtBytes);
+    paramOut(cp, prefix + "Dir", dir);
+    paramOut(cp, prefix + "Gaddr", desc.gaddr);
+    paramOut(cp, prefix + "Saddr", desc.saddr);
+    paramOut(cp, prefix + "XCount", desc.xCount);
+    paramOut(cp, prefix + "YCount", desc.yCount);
+    paramOut(cp, prefix + "GStride", desc.gStride);
+    paramOut(cp, prefix + "SStride", desc.sStride);
+    serializeLayoutRow(cp, prefix + "Layout", desc.layoutRow);
+    paramOut(cp, prefix + "SwizzleMode", swizzle_mode);
+    paramOut(cp, prefix + "GbarEnabled", desc.gbarEnabled);
+    paramOut(cp, prefix + "GbarGroup", desc.gbar.group);
+    paramOut(cp, prefix + "GbarMember", desc.gbar.member);
+    paramOut(cp, prefix + "IssueOrderEnabled", desc.issueOrderEnabled);
+    paramOut(cp, prefix + "IssueOrderGroup", desc.issueOrder.group);
+    paramOut(cp, prefix + "IssueOrderPhase", desc.issueOrder.phase);
+    paramOut(cp, prefix + "AcceptedFault", accepted_fault);
+}
+
+DmaQueueEntry::DescriptorSnapshot
+unserializeDmaDescriptor(CheckpointIn &cp, const std::string &prefix)
+{
+    DmaQueueEntry::DescriptorSnapshot desc;
+    uint64_t dir = 0;
+    uint64_t swizzle_mode = 0;
+    uint64_t accepted_fault = 0;
+    arrayParamIn(cp, prefix + "RawDescExtBytes",
+                 desc.rawDescExtBytes.data(), desc.rawDescExtBytes.size());
+    paramIn(cp, prefix + "Dir", dir);
+    paramIn(cp, prefix + "Gaddr", desc.gaddr);
+    paramIn(cp, prefix + "Saddr", desc.saddr);
+    paramIn(cp, prefix + "XCount", desc.xCount);
+    paramIn(cp, prefix + "YCount", desc.yCount);
+    paramIn(cp, prefix + "GStride", desc.gStride);
+    paramIn(cp, prefix + "SStride", desc.sStride);
+    desc.layoutRow = unserializeLayoutRow(cp, prefix + "Layout");
+    paramIn(cp, prefix + "SwizzleMode", swizzle_mode);
+    paramIn(cp, prefix + "GbarEnabled", desc.gbarEnabled);
+    paramIn(cp, prefix + "GbarGroup", desc.gbar.group);
+    paramIn(cp, prefix + "GbarMember", desc.gbar.member);
+    paramIn(cp, prefix + "IssueOrderEnabled", desc.issueOrderEnabled);
+    paramIn(cp, prefix + "IssueOrderGroup", desc.issueOrder.group);
+    paramIn(cp, prefix + "IssueOrderPhase", desc.issueOrder.phase);
+    paramIn(cp, prefix + "AcceptedFault", accepted_fault);
+    desc.dir = static_cast<DmaQueueEntry::Direction>(dir);
+    desc.swizzleMode = static_cast<SwizzleMode>(swizzle_mode);
+    desc.acceptedFault = static_cast<LpuErrorCode>(accepted_fault);
+    return desc;
+}
+
+void
+serializeDmaEntry(CheckpointOut &cp, const std::string &prefix,
+                  const DmaQueueEntry &entry)
+{
+    const uint64_t ownership = static_cast<uint64_t>(entry.ownership);
+    serializeHeader(cp, prefix + "Header", entry.header);
+    paramOut(cp, prefix + "Token", entry.token.bits);
+    paramOut(cp, prefix + "DescriptorId", entry.descriptorId);
+    serializeDmaDescriptor(cp, prefix + "Desc", entry.desc);
+    paramOut(cp, prefix + "Ownership", ownership);
+    paramOut(cp, prefix + "DescriptorDigest", entry.descriptorDigest);
+}
+
+DmaQueueEntry
+unserializeDmaEntry(CheckpointIn &cp, const std::string &prefix)
+{
+    DmaQueueEntry entry;
+    uint64_t ownership = 0;
+    entry.header = unserializeHeader(cp, prefix + "Header");
+    paramIn(cp, prefix + "Token", entry.token.bits);
+    paramIn(cp, prefix + "DescriptorId", entry.descriptorId);
+    entry.desc = unserializeDmaDescriptor(cp, prefix + "Desc");
+    paramIn(cp, prefix + "Ownership", ownership);
+    paramIn(cp, prefix + "DescriptorDigest", entry.descriptorDigest);
+    entry.ownership = static_cast<PayloadOwnership>(ownership);
+    return entry;
+}
+
+void
+serializeDmaBeat(CheckpointOut &cp, const std::string &prefix,
+                 const DmaBeat &beat)
+{
+    const uint64_t kind = static_cast<uint64_t>(beat.kind);
+    paramOut(cp, prefix + "BeatId", beat.beatId);
+    paramOut(cp, prefix + "Token", beat.token.bits);
+    paramOut(cp, prefix + "Kind", kind);
+    paramOut(cp, prefix + "GmemAddr", beat.gmemAddr);
+    paramOut(cp, prefix + "SmemAddr", beat.smemAddr);
+    paramOut(cp, prefix + "Bytes", beat.bytes);
+    paramOut(cp, prefix + "Row", beat.row);
+    paramOut(cp, prefix + "RowOffset", beat.rowOffset);
+    serializeLayoutRow(cp, prefix + "Layout", beat.layoutRow);
+    arrayParamOut(cp, prefix + "Payload", beat.payload.data);
+    paramOut(cp, prefix + "Attempt", beat.attempt);
+    serializeDebugId(cp, prefix + "Debug", beat.debugId);
+}
+
+DmaBeat
+unserializeDmaBeat(CheckpointIn &cp, const std::string &prefix)
+{
+    DmaBeat beat;
+    uint64_t kind = 0;
+    paramIn(cp, prefix + "BeatId", beat.beatId);
+    paramIn(cp, prefix + "Token", beat.token.bits);
+    paramIn(cp, prefix + "Kind", kind);
+    paramIn(cp, prefix + "GmemAddr", beat.gmemAddr);
+    paramIn(cp, prefix + "SmemAddr", beat.smemAddr);
+    paramIn(cp, prefix + "Bytes", beat.bytes);
+    paramIn(cp, prefix + "Row", beat.row);
+    paramIn(cp, prefix + "RowOffset", beat.rowOffset);
+    beat.layoutRow = unserializeLayoutRow(cp, prefix + "Layout");
+    arrayParamIn(cp, prefix + "Payload", beat.payload.data.data(),
+                 beat.payload.data.size());
+    paramIn(cp, prefix + "Attempt", beat.attempt);
+    beat.debugId = unserializeDebugId(cp, prefix + "Debug");
+    beat.kind = static_cast<DmaBeatKind>(kind);
+    return beat;
+}
+
+void
+serializeDmaBeatDeque(CheckpointOut &cp, const std::string &prefix,
+                      const std::deque<DmaBeat> &beats)
+{
+    const uint64_t count = beats.size();
+    paramOut(cp, prefix + "Count", count);
+    for (std::size_t i = 0; i < beats.size(); ++i) {
+        serializeDmaBeat(cp, prefix + std::to_string(i), beats[i]);
+    }
+}
+
+std::deque<DmaBeat>
+unserializeDmaBeatDeque(CheckpointIn &cp, const std::string &prefix)
+{
+    uint64_t count = 0;
+    paramIn(cp, prefix + "Count", count);
+    std::deque<DmaBeat> beats;
+    for (uint64_t i = 0; i < count; ++i) {
+        beats.push_back(unserializeDmaBeat(
+            cp, prefix + std::to_string(i)));
+    }
+    return beats;
+}
+
+void
+serializeDmaGmemResp(CheckpointOut &cp, const std::string &prefix,
+                     const DmaGmemResp &resp)
+{
+    const uint64_t status = static_cast<uint64_t>(resp.status);
+    const uint64_t error = static_cast<uint64_t>(resp.error);
+    paramOut(cp, prefix + "RequestId", resp.requestId);
+    paramOut(cp, prefix + "Status", status);
+    paramOut(cp, prefix + "Error", error);
+    serializeDmaBeat(cp, prefix + "Beat", resp.beat);
+    arrayParamOut(cp, prefix + "Payload", resp.payload.data);
+    paramOut(cp, prefix + "Bytes", resp.bytes);
+    serializeDebugId(cp, prefix + "Debug", resp.debugId);
+}
+
+DmaGmemResp
+unserializeDmaGmemResp(CheckpointIn &cp, const std::string &prefix)
+{
+    DmaGmemResp resp;
+    uint64_t status = 0;
+    uint64_t error = 0;
+    paramIn(cp, prefix + "RequestId", resp.requestId);
+    paramIn(cp, prefix + "Status", status);
+    paramIn(cp, prefix + "Error", error);
+    resp.beat = unserializeDmaBeat(cp, prefix + "Beat");
+    arrayParamIn(cp, prefix + "Payload", resp.payload.data.data(),
+                 resp.payload.data.size());
+    paramIn(cp, prefix + "Bytes", resp.bytes);
+    resp.debugId = unserializeDebugId(cp, prefix + "Debug");
+    resp.status = static_cast<LpuStatus>(status);
+    resp.error = static_cast<LpuErrorCode>(error);
+    resp.header.sourceModule = "DmaEngineCheckpoint";
+    resp.header.destModule = "DmaEngine";
+    resp.header.status = resp.status;
+    resp.header.debugId = resp.debugId;
+    return resp;
+}
+
+void
+serializeDmaRespDeque(CheckpointOut &cp, const std::string &prefix,
+                      const std::deque<DmaGmemResp> &responses)
+{
+    const uint64_t count = responses.size();
+    paramOut(cp, prefix + "Count", count);
+    for (std::size_t i = 0; i < responses.size(); ++i) {
+        serializeDmaGmemResp(cp, prefix + std::to_string(i),
+                             responses[i]);
+    }
+}
+
+std::deque<DmaGmemResp>
+unserializeDmaRespDeque(CheckpointIn &cp, const std::string &prefix)
+{
+    uint64_t count = 0;
+    if (!optParamIn(cp, prefix + "Count", count, false)) {
+        return {};
+    }
+    std::deque<DmaGmemResp> responses;
+    for (uint64_t i = 0; i < count; ++i) {
+        responses.push_back(unserializeDmaGmemResp(
+            cp, prefix + std::to_string(i)));
+    }
+    return responses;
 }
 
 } // namespace
@@ -879,7 +1220,7 @@ DrainState
 DmaEngine::drain()
 {
     if (pendingCommit.active || hasPeerOwnedTimingPackets() ||
-        hasSerializableLiveState()) {
+        retryShadow || smem.hasPendingCommit()) {
         return DrainState::Draining;
     }
     return DrainState::Drained;
@@ -888,15 +1229,42 @@ DmaEngine::drain()
 void
 DmaEngine::serialize(CheckpointOut &cp) const
 {
+    fatal_if(pendingCommit.active,
+             "%s cannot serialize uncommitted DMA stats state\n",
+             engineName.c_str());
     const bool hasActive = active.has_value();
     const bool hasRetry = retryShadow.has_value();
     const uint64_t outstanding = outstandingGmem.size();
+    paramOut(cp, "dmaNextBeatId", nextBeatId);
+    paramOut(cp, "dmaNextRequestId", nextRequestId);
     paramOut(cp, "dmaHasActive", hasActive);
     paramOut(cp, "dmaHasRetryShadow", hasRetry);
     paramOut(cp, "dmaOutstandingGmem", outstanding);
-    fatal_if(hasActive || hasRetry || outstanding != 0,
-             "%s cannot serialize active DMA payload state yet\n",
+    fatal_if(hasRetry || outstanding != 0,
+             "%s cannot serialize peer-owned DMA timing state\n",
              engineName.c_str());
+    fatal_if(smem.hasPendingCommit(),
+             "%s cannot serialize DMA while SMEM has a pending commit\n",
+             engineName.c_str());
+    serializeDmaRespDeque(cp, "dmaGmemResp", gmemResponses);
+    if (!hasActive) {
+        return;
+    }
+
+    const uint64_t stage = static_cast<uint64_t>(active->stage);
+    const uint64_t fault_error = static_cast<uint64_t>(active->fault.error);
+    paramOut(cp, "dmaActiveStage", stage);
+    paramOut(cp, "dmaActiveAttemptId", active->attemptId);
+    serializeDmaEntry(cp, "dmaActiveEntry", active->entry);
+    serializeDmaBeatDeque(cp, "dmaActiveBeatPlan", active->beatPlan);
+    serializeDmaBeatDeque(cp, "dmaActiveSmemWrites", active->smemWrites);
+    serializeDmaBeatDeque(cp, "dmaActiveS2gWriteBeats",
+                          active->s2gWriteBeats);
+    paramOut(cp, "dmaActiveFaultError", fault_error);
+    paramOut(cp, "dmaActiveFaultLatched", active->fault.latched);
+    paramOut(cp, "dmaActiveAllSourceIssued", active->allSourceIssued);
+    paramOut(cp, "dmaActiveExecDone", active->execDone);
+    paramOut(cp, "dmaActiveVisDone", active->visDone);
 }
 
 void
@@ -905,12 +1273,68 @@ DmaEngine::unserialize(CheckpointIn &cp)
     bool hasActive = false;
     bool hasRetry = false;
     uint64_t outstanding = 0;
+    uint64_t restored_next_beat_id = 1;
+    uint64_t restored_next_request_id = 1;
+    optParamIn(cp, "dmaNextBeatId", restored_next_beat_id, false);
+    optParamIn(cp, "dmaNextRequestId", restored_next_request_id, false);
     paramIn(cp, "dmaHasActive", hasActive);
     paramIn(cp, "dmaHasRetryShadow", hasRetry);
     paramIn(cp, "dmaOutstandingGmem", outstanding);
-    fatal_if(hasActive || hasRetry || outstanding != 0,
-             "%s restored checkpoint contains unsupported active DMA\n",
+    fatal_if(hasRetry || outstanding != 0,
+             "%s restored checkpoint contains unsupported peer-owned DMA\n",
              engineName.c_str());
+    if (retryShadow) {
+        destroyPacket(retryShadow->pkt);
+        retryShadow.reset();
+    }
+    for (auto &entry : outstandingGmem) {
+        destroyPacket(entry.second.pkt);
+    }
+    outstandingGmem.clear();
+    active.reset();
+    pendingCommit = PendingCommit{};
+    nextBeatId = restored_next_beat_id;
+    nextRequestId = restored_next_request_id;
+    gmemResponses = unserializeDmaRespDeque(cp, "dmaGmemResp");
+    if (!hasActive) {
+        fatal_if(!gmemResponses.empty(),
+                 "%s restored DMA responses without active work\n",
+                 engineName.c_str());
+        return;
+    }
+
+    WorkItem work;
+    uint64_t stage = 0;
+    uint64_t fault_error = 0;
+    paramIn(cp, "dmaActiveStage", stage);
+    paramIn(cp, "dmaActiveAttemptId", work.attemptId);
+    work.entry = unserializeDmaEntry(cp, "dmaActiveEntry");
+    work.beatPlan = unserializeDmaBeatDeque(cp, "dmaActiveBeatPlan");
+    work.smemWrites = unserializeDmaBeatDeque(cp, "dmaActiveSmemWrites");
+    work.s2gWriteBeats = unserializeDmaBeatDeque(
+        cp, "dmaActiveS2gWriteBeats");
+    paramIn(cp, "dmaActiveFaultError", fault_error);
+    paramIn(cp, "dmaActiveFaultLatched", work.fault.latched);
+    paramIn(cp, "dmaActiveAllSourceIssued", work.allSourceIssued);
+    paramIn(cp, "dmaActiveExecDone", work.execDone);
+    paramIn(cp, "dmaActiveVisDone", work.visDone);
+
+    fatal_if(stage == static_cast<uint64_t>(Stage::Idle) ||
+             stage > static_cast<uint64_t>(Stage::Terminal),
+             "%s restored checkpoint contains invalid active DMA stage %llu\n",
+             engineName.c_str(), static_cast<unsigned long long>(stage));
+    work.stage = static_cast<Stage>(stage);
+    work.fault.error = static_cast<LpuErrorCode>(fault_error);
+    work.entry.header.sourceModule = "DmaEngineCheckpoint";
+    work.entry.header.destModule = "DmaEngine";
+    work.entry.header.lifetime = PayloadLifetime::UntilTerminal;
+    work.entry.header.ownership = PayloadOwnership::CopiedBytes;
+    work.entry.header.copyMovePolicy = "restore-dma-payload";
+
+    fatal_if(!validEntry(work.entry),
+             "%s restored checkpoint contains invalid active DMA entry\n",
+             engineName.c_str());
+    active = std::move(work);
 }
 
 } // namespace gem5::lpu

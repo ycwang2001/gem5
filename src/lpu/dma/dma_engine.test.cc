@@ -328,6 +328,80 @@ TEST_F(DmaEngineSerializationTest, CheckpointRestoresIdleEngine)
     EXPECT_EQ(restored.drain(), DrainState::Drained);
 }
 
+TEST_F(DmaEngineSerializationTest, CheckpointRestoresQueuedGmemResponse)
+{
+    statistics::Group sourceStats{nullptr};
+    SmemSubsystem smem{"dma_response_checkpoint.smem", 0x40000000,
+                       256 * 1024, &sourceStats};
+    std::vector<CompletionUpdateReq> updates;
+    DmaEngine dma{
+        "dma_response_checkpoint", smem,
+        [&updates](const CompletionUpdateReq &req) {
+            updates.push_back(req);
+            return acceptCompletion(req);
+        },
+        Request::funcRequestorId, 4, &sourceStats};
+    FakeGmemResponsePort gmem{"dma_response_checkpoint.gmem"};
+    dma.getGmemPort().bind(gmem);
+
+    auto entry = makeEntry(
+        DmaQueueEntry::Direction::GmemToSmem, 0x1000, 128, 32, 1);
+    ASSERT_EQ(dma.tryAccept(entry), LpuStatus::Accept);
+    dma.evaluate();
+    dma.commitTick();
+    ASSERT_EQ(gmem.received.size(), 1);
+
+    std::vector<uint8_t> pattern(32, 0);
+    for (uint8_t i = 0; i < pattern.size(); ++i) {
+        pattern[i] = static_cast<uint8_t>(0xc0 + i);
+    }
+    gmem.sendReadResp(0, pattern);
+    ASSERT_FALSE(dma.hasPeerOwnedTimingPackets());
+    ASSERT_TRUE(dma.hasSerializableLiveState());
+    ASSERT_EQ(dma.drain(), DrainState::Drained);
+
+    {
+        std::ofstream cp(getCptPath());
+        Serializable::ScopedCheckpointSection scs(cp, "DmaEngine");
+        dma.serialize(cp);
+    }
+
+    statistics::Group restoredStats{nullptr};
+    SmemSubsystem restoredSmem{"dma_response_checkpoint_restored.smem",
+                               0x40000000, 256 * 1024, &restoredStats};
+    std::vector<CompletionUpdateReq> restoredUpdates;
+    DmaEngine restored{
+        "dma_response_checkpoint_restored", restoredSmem,
+        [&restoredUpdates](const CompletionUpdateReq &req) {
+            restoredUpdates.push_back(req);
+            return acceptCompletion(req);
+        },
+        Request::funcRequestorId, 4, &restoredStats};
+    {
+        CheckpointIn cp(getDirName());
+        Serializable::ScopedCheckpointSection scs(cp, "DmaEngine");
+        restored.unserialize(cp);
+    }
+
+    ASSERT_TRUE(restored.busy());
+    ASSERT_TRUE(restored.hasSerializableLiveState());
+    ASSERT_EQ(restored.drain(), DrainState::Drained);
+
+    restored.evaluate();
+    EXPECT_EQ(restored.drain(), DrainState::Draining);
+    restoredSmem.commitTick();
+    restored.evaluate();
+    restored.commitTick();
+
+    EXPECT_FALSE(restored.busy());
+    EXPECT_FALSE(restored.hasSerializableLiveState());
+    EXPECT_EQ(restored.drain(), DrainState::Drained);
+    EXPECT_EQ(readSmem(restoredSmem, 128, 32), pattern);
+    ASSERT_EQ(restoredUpdates.size(), 2);
+    EXPECT_EQ(restoredUpdates[0].kind, CompletionUpdateKind::ExecDone);
+    EXPECT_EQ(restoredUpdates[1].kind, CompletionUpdateKind::VisDoneOk);
+}
+
 TEST(DmaEngineTest, DmaG2sMaterializesSmemBytes)
 {
     statistics::Group statsRoot{nullptr};
