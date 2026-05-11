@@ -1,6 +1,7 @@
 #include "lpu/sched/TensorScheduler.hh"
 
 #include <algorithm>
+#include <array>
 
 #include "base/logging.hh"
 #include "base/trace.hh"
@@ -72,6 +73,118 @@ constexpr std::array<GrantClass, 8> priorityOrder = {
     GrantClass::TcpIssue,
     GrantClass::LdstIssue,
     GrantClass::DescriptorFetch,
+};
+
+constexpr std::size_t tcpRawDescBytes = 32;
+
+struct LayoutRowCheckpointVectors
+{
+    std::vector<uint64_t> layoutRowId;
+    std::vector<uint64_t> layoutKind;
+    std::vector<uint64_t> swizzleMode;
+    std::vector<uint64_t> packetMode;
+    std::vector<uint64_t> packetPhaseMode;
+    std::vector<uint64_t> schedulePhase;
+    std::vector<uint64_t> atomSizeBytes;
+    std::vector<uint64_t> rowBytes;
+    std::vector<uint64_t> rowStride;
+    std::vector<uint64_t> panelStride;
+    std::vector<uint64_t> affectsSourceContract;
+    std::vector<uint64_t> affectsBeatization;
+    std::vector<uint64_t> affectsSinkLayout;
+
+    void push(const LayoutRow &row)
+    {
+        layoutRowId.push_back(static_cast<uint64_t>(row.layoutRowId));
+        layoutKind.push_back(static_cast<uint64_t>(row.layoutKind));
+        swizzleMode.push_back(static_cast<uint64_t>(row.swizzleMode));
+        packetMode.push_back(static_cast<uint64_t>(row.packetMode));
+        packetPhaseMode.push_back(
+            static_cast<uint64_t>(row.packetPhaseMode));
+        schedulePhase.push_back(row.schedulePhase);
+        atomSizeBytes.push_back(row.atomSizeBytes);
+        rowBytes.push_back(row.rowBytes);
+        rowStride.push_back(row.rowStride);
+        panelStride.push_back(row.panelStride);
+        affectsSourceContract.push_back(row.affectsSourceContract);
+        affectsBeatization.push_back(row.affectsBeatization);
+        affectsSinkLayout.push_back(row.affectsSinkLayout);
+    }
+
+    void serialize(CheckpointOut &cp, const std::string &prefix) const
+    {
+        arrayParamOut(cp, prefix + "LayoutRowId", layoutRowId);
+        arrayParamOut(cp, prefix + "LayoutKind", layoutKind);
+        arrayParamOut(cp, prefix + "SwizzleMode", swizzleMode);
+        arrayParamOut(cp, prefix + "PacketMode", packetMode);
+        arrayParamOut(cp, prefix + "PacketPhaseMode", packetPhaseMode);
+        arrayParamOut(cp, prefix + "SchedulePhase", schedulePhase);
+        arrayParamOut(cp, prefix + "AtomSizeBytes", atomSizeBytes);
+        arrayParamOut(cp, prefix + "RowBytes", rowBytes);
+        arrayParamOut(cp, prefix + "RowStride", rowStride);
+        arrayParamOut(cp, prefix + "PanelStride", panelStride);
+        arrayParamOut(cp, prefix + "AffectsSourceContract",
+                      affectsSourceContract);
+        arrayParamOut(cp, prefix + "AffectsBeatization",
+                      affectsBeatization);
+        arrayParamOut(cp, prefix + "AffectsSinkLayout", affectsSinkLayout);
+    }
+
+    void unserialize(CheckpointIn &cp, const std::string &prefix)
+    {
+        arrayParamIn(cp, prefix + "LayoutRowId", layoutRowId);
+        arrayParamIn(cp, prefix + "LayoutKind", layoutKind);
+        arrayParamIn(cp, prefix + "SwizzleMode", swizzleMode);
+        arrayParamIn(cp, prefix + "PacketMode", packetMode);
+        arrayParamIn(cp, prefix + "PacketPhaseMode", packetPhaseMode);
+        arrayParamIn(cp, prefix + "SchedulePhase", schedulePhase);
+        arrayParamIn(cp, prefix + "AtomSizeBytes", atomSizeBytes);
+        arrayParamIn(cp, prefix + "RowBytes", rowBytes);
+        arrayParamIn(cp, prefix + "RowStride", rowStride);
+        arrayParamIn(cp, prefix + "PanelStride", panelStride);
+        arrayParamIn(cp, prefix + "AffectsSourceContract",
+                     affectsSourceContract);
+        arrayParamIn(cp, prefix + "AffectsBeatization",
+                     affectsBeatization);
+        arrayParamIn(cp, prefix + "AffectsSinkLayout", affectsSinkLayout);
+    }
+
+    bool sizeIs(std::size_t count) const
+    {
+        return layoutRowId.size() == count &&
+            layoutKind.size() == count &&
+            swizzleMode.size() == count &&
+            packetMode.size() == count &&
+            packetPhaseMode.size() == count &&
+            schedulePhase.size() == count &&
+            atomSizeBytes.size() == count &&
+            rowBytes.size() == count &&
+            rowStride.size() == count &&
+            panelStride.size() == count &&
+            affectsSourceContract.size() == count &&
+            affectsBeatization.size() == count &&
+            affectsSinkLayout.size() == count;
+    }
+
+    LayoutRow at(std::size_t index) const
+    {
+        LayoutRow row;
+        row.layoutRowId = static_cast<LayoutRowId>(layoutRowId[index]);
+        row.layoutKind = static_cast<LayoutKind>(layoutKind[index]);
+        row.swizzleMode = static_cast<SwizzleMode>(swizzleMode[index]);
+        row.packetMode = static_cast<PacketMode>(packetMode[index]);
+        row.packetPhaseMode =
+            static_cast<PacketPhaseMode>(packetPhaseMode[index]);
+        row.schedulePhase = static_cast<uint8_t>(schedulePhase[index]);
+        row.atomSizeBytes = static_cast<uint16_t>(atomSizeBytes[index]);
+        row.rowBytes = static_cast<uint16_t>(rowBytes[index]);
+        row.rowStride = static_cast<uint32_t>(rowStride[index]);
+        row.panelStride = static_cast<uint32_t>(panelStride[index]);
+        row.affectsSourceContract = affectsSourceContract[index] != 0;
+        row.affectsBeatization = affectsBeatization[index] != 0;
+        row.affectsSinkLayout = affectsSinkLayout[index] != 0;
+        return row;
+    }
 };
 
 } // namespace
@@ -1050,6 +1163,33 @@ TensorScheduler::serialize(CheckpointOut &cp) const
     std::vector<uint64_t> queueDebugTokenBits;
     std::vector<uint64_t> queueDebugDescriptorId;
     std::vector<uint64_t> queueDebugModuleId;
+    std::vector<uint64_t> queueTcpPayloadPresent;
+    std::vector<uint64_t> queueTcpDescriptorId;
+    std::vector<uint64_t> queueTcpDescriptorDigest;
+    std::vector<uint64_t> queueTcpRawDesc;
+    std::vector<uint64_t> queueTcpDir;
+    std::vector<uint64_t> queueTcpSaddr;
+    std::vector<uint64_t> queueTcpTaddr;
+    std::vector<uint64_t> queueTcpTOffset;
+    std::vector<uint64_t> queueTcpElemCount;
+    std::vector<uint64_t> queueTcpDtype;
+    std::vector<uint64_t> queueTcpLayoutKind;
+    std::vector<uint64_t> queueTcpSwizzleMode;
+    std::vector<uint64_t> queueTcpPacketMode;
+    std::vector<uint64_t> queueTcpAtomSizeBytes;
+    std::vector<uint64_t> queueTcpPacketPhaseMode;
+    std::vector<uint64_t> queueTcpPackMode;
+    std::vector<uint64_t> queueTcpTransposeEnable;
+    std::vector<uint64_t> queueTcpSplitEnable;
+    std::vector<uint64_t> queueTcpHalfSplitOffset;
+    std::vector<uint64_t> queueTcpRepeatCount;
+    std::vector<uint64_t> queueTcpSStride;
+    std::vector<uint64_t> queueTcpAcceptedFault;
+    std::vector<uint64_t> queueTcpSourceRange;
+    std::vector<uint64_t> queueTcpDestRange;
+    std::vector<uint64_t> queueTcpOwnership;
+    LayoutRowCheckpointVectors queueTcpSmemLayoutRow;
+    LayoutRowCheckpointVectors queueTcpTmemLayoutRow;
 
     for (unsigned i = 0; i < numClasses; ++i) {
         for (const auto &record : queues[i]) {
@@ -1073,6 +1213,49 @@ TensorScheduler::serialize(CheckpointOut &cp) const
             queueDebugTokenBits.push_back(record.uop.debugId.tokenBits);
             queueDebugDescriptorId.push_back(record.uop.debugId.descriptorId);
             queueDebugModuleId.push_back(record.uop.debugId.moduleId);
+            const auto *tcp = std::get_if<TcpQueueEntry>(
+                &record.uop.payload);
+            queueTcpPayloadPresent.push_back(tcp != nullptr);
+            if (tcp != nullptr) {
+                queueTcpDescriptorId.push_back(tcp->descriptorId);
+                queueTcpDescriptorDigest.push_back(tcp->descriptorDigest);
+                for (const auto byte : tcp->desc.rawDesc) {
+                    queueTcpRawDesc.push_back(byte);
+                }
+                queueTcpDir.push_back(static_cast<uint64_t>(tcp->desc.dir));
+                queueTcpSaddr.push_back(tcp->desc.saddr);
+                queueTcpTaddr.push_back(tcp->desc.taddr.bits);
+                queueTcpTOffset.push_back(tcp->desc.tOffset);
+                queueTcpElemCount.push_back(tcp->desc.elemCount);
+                queueTcpDtype.push_back(
+                    static_cast<uint64_t>(tcp->desc.dtype));
+                queueTcpLayoutKind.push_back(
+                    static_cast<uint64_t>(tcp->desc.layoutKind));
+                queueTcpSwizzleMode.push_back(
+                    static_cast<uint64_t>(tcp->desc.swizzleMode));
+                queueTcpPacketMode.push_back(
+                    static_cast<uint64_t>(tcp->desc.packetMode));
+                queueTcpAtomSizeBytes.push_back(tcp->desc.atomSizeBytes);
+                queueTcpPacketPhaseMode.push_back(
+                    static_cast<uint64_t>(tcp->desc.packetPhaseMode));
+                queueTcpPackMode.push_back(
+                    static_cast<uint64_t>(tcp->desc.packMode));
+                queueTcpTransposeEnable.push_back(
+                    tcp->desc.transposeEnable);
+                queueTcpSplitEnable.push_back(tcp->desc.splitEnable);
+                queueTcpHalfSplitOffset.push_back(
+                    tcp->desc.halfSplitOffset);
+                queueTcpRepeatCount.push_back(tcp->desc.repeatCount);
+                queueTcpSStride.push_back(tcp->desc.sStride);
+                queueTcpAcceptedFault.push_back(
+                    static_cast<uint64_t>(tcp->desc.acceptedFault));
+                queueTcpSourceRange.push_back(tcp->sourceRange);
+                queueTcpDestRange.push_back(tcp->destRange);
+                queueTcpOwnership.push_back(
+                    static_cast<uint64_t>(tcp->ownership));
+                queueTcpSmemLayoutRow.push(tcp->desc.smemLayoutRow);
+                queueTcpTmemLayoutRow.push(tcp->desc.tmemLayoutRow);
+            }
         }
     }
 
@@ -1122,6 +1305,37 @@ TensorScheduler::serialize(CheckpointOut &cp) const
     arrayParamOut(cp, "schedQueueDebugTokenBits", queueDebugTokenBits);
     arrayParamOut(cp, "schedQueueDebugDescriptorId", queueDebugDescriptorId);
     arrayParamOut(cp, "schedQueueDebugModuleId", queueDebugModuleId);
+    arrayParamOut(cp, "schedQueueTcpPayloadPresent", queueTcpPayloadPresent);
+    arrayParamOut(cp, "schedQueueTcpDescriptorId", queueTcpDescriptorId);
+    arrayParamOut(cp, "schedQueueTcpDescriptorDigest",
+                  queueTcpDescriptorDigest);
+    arrayParamOut(cp, "schedQueueTcpRawDesc", queueTcpRawDesc);
+    arrayParamOut(cp, "schedQueueTcpDir", queueTcpDir);
+    arrayParamOut(cp, "schedQueueTcpSaddr", queueTcpSaddr);
+    arrayParamOut(cp, "schedQueueTcpTaddr", queueTcpTaddr);
+    arrayParamOut(cp, "schedQueueTcpTOffset", queueTcpTOffset);
+    arrayParamOut(cp, "schedQueueTcpElemCount", queueTcpElemCount);
+    arrayParamOut(cp, "schedQueueTcpDtype", queueTcpDtype);
+    arrayParamOut(cp, "schedQueueTcpLayoutKind", queueTcpLayoutKind);
+    arrayParamOut(cp, "schedQueueTcpSwizzleMode", queueTcpSwizzleMode);
+    arrayParamOut(cp, "schedQueueTcpPacketMode", queueTcpPacketMode);
+    arrayParamOut(cp, "schedQueueTcpAtomSizeBytes", queueTcpAtomSizeBytes);
+    arrayParamOut(cp, "schedQueueTcpPacketPhaseMode",
+                  queueTcpPacketPhaseMode);
+    arrayParamOut(cp, "schedQueueTcpPackMode", queueTcpPackMode);
+    arrayParamOut(cp, "schedQueueTcpTransposeEnable",
+                  queueTcpTransposeEnable);
+    arrayParamOut(cp, "schedQueueTcpSplitEnable", queueTcpSplitEnable);
+    arrayParamOut(cp, "schedQueueTcpHalfSplitOffset",
+                  queueTcpHalfSplitOffset);
+    arrayParamOut(cp, "schedQueueTcpRepeatCount", queueTcpRepeatCount);
+    arrayParamOut(cp, "schedQueueTcpSStride", queueTcpSStride);
+    arrayParamOut(cp, "schedQueueTcpAcceptedFault", queueTcpAcceptedFault);
+    arrayParamOut(cp, "schedQueueTcpSourceRange", queueTcpSourceRange);
+    arrayParamOut(cp, "schedQueueTcpDestRange", queueTcpDestRange);
+    arrayParamOut(cp, "schedQueueTcpOwnership", queueTcpOwnership);
+    queueTcpSmemLayoutRow.serialize(cp, "schedQueueTcpSmem");
+    queueTcpTmemLayoutRow.serialize(cp, "schedQueueTcpTmem");
     paramOut(cp, "schedReplayRecordCount", replayRecordCount);
     arrayParamOut(cp, "schedReplayGrantClass", replayGrantClass);
     arrayParamOut(cp, "schedReplayAttempt", replayAttempt);
@@ -1161,6 +1375,33 @@ TensorScheduler::unserialize(CheckpointIn &cp)
     std::vector<uint64_t> queueDebugTokenBits;
     std::vector<uint64_t> queueDebugDescriptorId;
     std::vector<uint64_t> queueDebugModuleId;
+    std::vector<uint64_t> queueTcpPayloadPresent;
+    std::vector<uint64_t> queueTcpDescriptorId;
+    std::vector<uint64_t> queueTcpDescriptorDigest;
+    std::vector<uint64_t> queueTcpRawDesc;
+    std::vector<uint64_t> queueTcpDir;
+    std::vector<uint64_t> queueTcpSaddr;
+    std::vector<uint64_t> queueTcpTaddr;
+    std::vector<uint64_t> queueTcpTOffset;
+    std::vector<uint64_t> queueTcpElemCount;
+    std::vector<uint64_t> queueTcpDtype;
+    std::vector<uint64_t> queueTcpLayoutKind;
+    std::vector<uint64_t> queueTcpSwizzleMode;
+    std::vector<uint64_t> queueTcpPacketMode;
+    std::vector<uint64_t> queueTcpAtomSizeBytes;
+    std::vector<uint64_t> queueTcpPacketPhaseMode;
+    std::vector<uint64_t> queueTcpPackMode;
+    std::vector<uint64_t> queueTcpTransposeEnable;
+    std::vector<uint64_t> queueTcpSplitEnable;
+    std::vector<uint64_t> queueTcpHalfSplitOffset;
+    std::vector<uint64_t> queueTcpRepeatCount;
+    std::vector<uint64_t> queueTcpSStride;
+    std::vector<uint64_t> queueTcpAcceptedFault;
+    std::vector<uint64_t> queueTcpSourceRange;
+    std::vector<uint64_t> queueTcpDestRange;
+    std::vector<uint64_t> queueTcpOwnership;
+    LayoutRowCheckpointVectors queueTcpSmemLayoutRow;
+    LayoutRowCheckpointVectors queueTcpTmemLayoutRow;
     std::vector<uint64_t> replayGrantClass;
     std::vector<uint64_t> replayAttempt;
     std::vector<uint64_t> replayToken;
@@ -1189,6 +1430,37 @@ TensorScheduler::unserialize(CheckpointIn &cp)
     arrayParamIn(cp, "schedQueueDebugTokenBits", queueDebugTokenBits);
     arrayParamIn(cp, "schedQueueDebugDescriptorId", queueDebugDescriptorId);
     arrayParamIn(cp, "schedQueueDebugModuleId", queueDebugModuleId);
+    arrayParamIn(cp, "schedQueueTcpPayloadPresent", queueTcpPayloadPresent);
+    arrayParamIn(cp, "schedQueueTcpDescriptorId", queueTcpDescriptorId);
+    arrayParamIn(cp, "schedQueueTcpDescriptorDigest",
+                 queueTcpDescriptorDigest);
+    arrayParamIn(cp, "schedQueueTcpRawDesc", queueTcpRawDesc);
+    arrayParamIn(cp, "schedQueueTcpDir", queueTcpDir);
+    arrayParamIn(cp, "schedQueueTcpSaddr", queueTcpSaddr);
+    arrayParamIn(cp, "schedQueueTcpTaddr", queueTcpTaddr);
+    arrayParamIn(cp, "schedQueueTcpTOffset", queueTcpTOffset);
+    arrayParamIn(cp, "schedQueueTcpElemCount", queueTcpElemCount);
+    arrayParamIn(cp, "schedQueueTcpDtype", queueTcpDtype);
+    arrayParamIn(cp, "schedQueueTcpLayoutKind", queueTcpLayoutKind);
+    arrayParamIn(cp, "schedQueueTcpSwizzleMode", queueTcpSwizzleMode);
+    arrayParamIn(cp, "schedQueueTcpPacketMode", queueTcpPacketMode);
+    arrayParamIn(cp, "schedQueueTcpAtomSizeBytes", queueTcpAtomSizeBytes);
+    arrayParamIn(cp, "schedQueueTcpPacketPhaseMode",
+                 queueTcpPacketPhaseMode);
+    arrayParamIn(cp, "schedQueueTcpPackMode", queueTcpPackMode);
+    arrayParamIn(cp, "schedQueueTcpTransposeEnable",
+                 queueTcpTransposeEnable);
+    arrayParamIn(cp, "schedQueueTcpSplitEnable", queueTcpSplitEnable);
+    arrayParamIn(cp, "schedQueueTcpHalfSplitOffset",
+                 queueTcpHalfSplitOffset);
+    arrayParamIn(cp, "schedQueueTcpRepeatCount", queueTcpRepeatCount);
+    arrayParamIn(cp, "schedQueueTcpSStride", queueTcpSStride);
+    arrayParamIn(cp, "schedQueueTcpAcceptedFault", queueTcpAcceptedFault);
+    arrayParamIn(cp, "schedQueueTcpSourceRange", queueTcpSourceRange);
+    arrayParamIn(cp, "schedQueueTcpDestRange", queueTcpDestRange);
+    arrayParamIn(cp, "schedQueueTcpOwnership", queueTcpOwnership);
+    queueTcpSmemLayoutRow.unserialize(cp, "schedQueueTcpSmem");
+    queueTcpTmemLayoutRow.unserialize(cp, "schedQueueTcpTmem");
     paramIn(cp, "schedReplayRecordCount", replayRecordCount);
     arrayParamIn(cp, "schedReplayGrantClass", replayGrantClass);
     arrayParamIn(cp, "schedReplayAttempt", replayAttempt);
@@ -1206,9 +1478,41 @@ TensorScheduler::unserialize(CheckpointIn &cp)
     fatal_if(queueClass.size() != queueRecordCount ||
              queueToken.size() != queueRecordCount ||
              queueAttempt.size() != queueRecordCount ||
+             queueTcpPayloadPresent.size() != queueRecordCount ||
              replayToken.size() != replayRecordCount ||
              visibilityToken.size() != visibilityRecordCount,
              "%s checkpoint scheduler vector length mismatch\n",
+             schedulerName.c_str());
+    const auto tcpPayloadCount = std::count_if(
+        queueTcpPayloadPresent.begin(), queueTcpPayloadPresent.end(),
+        [](const uint64_t present) { return present != 0; });
+    fatal_if(queueTcpDescriptorId.size() != tcpPayloadCount ||
+             queueTcpDescriptorDigest.size() != tcpPayloadCount ||
+             queueTcpRawDesc.size() != tcpPayloadCount * tcpRawDescBytes ||
+             queueTcpDir.size() != tcpPayloadCount ||
+             queueTcpSaddr.size() != tcpPayloadCount ||
+             queueTcpTaddr.size() != tcpPayloadCount ||
+             queueTcpTOffset.size() != tcpPayloadCount ||
+             queueTcpElemCount.size() != tcpPayloadCount ||
+             queueTcpDtype.size() != tcpPayloadCount ||
+             queueTcpLayoutKind.size() != tcpPayloadCount ||
+             queueTcpSwizzleMode.size() != tcpPayloadCount ||
+             queueTcpPacketMode.size() != tcpPayloadCount ||
+             queueTcpAtomSizeBytes.size() != tcpPayloadCount ||
+             queueTcpPacketPhaseMode.size() != tcpPayloadCount ||
+             queueTcpPackMode.size() != tcpPayloadCount ||
+             queueTcpTransposeEnable.size() != tcpPayloadCount ||
+             queueTcpSplitEnable.size() != tcpPayloadCount ||
+             queueTcpHalfSplitOffset.size() != tcpPayloadCount ||
+             queueTcpRepeatCount.size() != tcpPayloadCount ||
+             queueTcpSStride.size() != tcpPayloadCount ||
+             queueTcpAcceptedFault.size() != tcpPayloadCount ||
+             queueTcpSourceRange.size() != tcpPayloadCount ||
+             queueTcpDestRange.size() != tcpPayloadCount ||
+             queueTcpOwnership.size() != tcpPayloadCount ||
+             !queueTcpSmemLayoutRow.sizeIs(tcpPayloadCount) ||
+             !queueTcpTmemLayoutRow.sizeIs(tcpPayloadCount),
+             "%s checkpoint scheduler TCP payload arrays mismatch\n",
              schedulerName.c_str());
 
     for (auto &queue : queues) {
@@ -1221,6 +1525,7 @@ TensorScheduler::unserialize(CheckpointIn &cp)
     pendingReservations.clear();
     pendingCommit = CommitBundle{};
 
+    std::size_t tcpPayloadIndex = 0;
     for (std::size_t i = 0; i < queueRecordCount; ++i) {
         QueueRecord record;
         record.reservation.acceptId = queueAcceptId[i];
@@ -1244,6 +1549,65 @@ TensorScheduler::unserialize(CheckpointIn &cp)
         record.uop.debugId.tokenBits = queueDebugTokenBits[i];
         record.uop.debugId.descriptorId = queueDebugDescriptorId[i];
         record.uop.debugId.moduleId = queueDebugModuleId[i];
+        if (queueTcpPayloadPresent[i] != 0) {
+            TcpQueueEntry tcp;
+            tcp.header = record.uop.header;
+            tcp.token = record.uop.token;
+            tcp.descriptorId = queueTcpDescriptorId[tcpPayloadIndex];
+            tcp.descriptorDigest =
+                queueTcpDescriptorDigest[tcpPayloadIndex];
+            const auto raw_offset = tcpPayloadIndex * tcpRawDescBytes;
+            for (std::size_t byte = 0; byte < tcpRawDescBytes; ++byte) {
+                tcp.desc.rawDesc[byte] =
+                    static_cast<uint8_t>(queueTcpRawDesc[raw_offset + byte]);
+            }
+            tcp.desc.dir = static_cast<TcpDirection>(
+                queueTcpDir[tcpPayloadIndex]);
+            tcp.desc.saddr =
+                static_cast<uint32_t>(queueTcpSaddr[tcpPayloadIndex]);
+            tcp.desc.taddr.bits =
+                static_cast<uint32_t>(queueTcpTaddr[tcpPayloadIndex]);
+            tcp.desc.tOffset =
+                static_cast<uint32_t>(queueTcpTOffset[tcpPayloadIndex]);
+            tcp.desc.elemCount =
+                static_cast<uint16_t>(queueTcpElemCount[tcpPayloadIndex]);
+            tcp.desc.dtype = static_cast<TcpDType>(
+                queueTcpDtype[tcpPayloadIndex]);
+            tcp.desc.layoutKind = static_cast<LayoutKind>(
+                queueTcpLayoutKind[tcpPayloadIndex]);
+            tcp.desc.swizzleMode = static_cast<SwizzleMode>(
+                queueTcpSwizzleMode[tcpPayloadIndex]);
+            tcp.desc.packetMode = static_cast<PacketMode>(
+                queueTcpPacketMode[tcpPayloadIndex]);
+            tcp.desc.atomSizeBytes =
+                static_cast<uint16_t>(queueTcpAtomSizeBytes[tcpPayloadIndex]);
+            tcp.desc.packetPhaseMode = static_cast<PacketPhaseMode>(
+                queueTcpPacketPhaseMode[tcpPayloadIndex]);
+            tcp.desc.packMode = static_cast<TcpPackMode>(
+                queueTcpPackMode[tcpPayloadIndex]);
+            tcp.desc.transposeEnable =
+                queueTcpTransposeEnable[tcpPayloadIndex] != 0;
+            tcp.desc.splitEnable =
+                queueTcpSplitEnable[tcpPayloadIndex] != 0;
+            tcp.desc.halfSplitOffset = static_cast<uint16_t>(
+                queueTcpHalfSplitOffset[tcpPayloadIndex]);
+            tcp.desc.repeatCount =
+                static_cast<uint16_t>(queueTcpRepeatCount[tcpPayloadIndex]);
+            tcp.desc.sStride =
+                static_cast<uint32_t>(queueTcpSStride[tcpPayloadIndex]);
+            tcp.desc.acceptedFault = static_cast<LpuErrorCode>(
+                queueTcpAcceptedFault[tcpPayloadIndex]);
+            tcp.desc.smemLayoutRow =
+                queueTcpSmemLayoutRow.at(tcpPayloadIndex);
+            tcp.desc.tmemLayoutRow =
+                queueTcpTmemLayoutRow.at(tcpPayloadIndex);
+            tcp.sourceRange = queueTcpSourceRange[tcpPayloadIndex];
+            tcp.destRange = queueTcpDestRange[tcpPayloadIndex];
+            tcp.ownership = static_cast<PayloadOwnership>(
+                queueTcpOwnership[tcpPayloadIndex]);
+            record.uop.payload = tcp;
+            ++tcpPayloadIndex;
+        }
         record.visible = queueVisible[i] != 0;
         record.attemptId = queueAttempt[i];
         fatal_if(!validQueueClass(record.reservation.queueClass) ||

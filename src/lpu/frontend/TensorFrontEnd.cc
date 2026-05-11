@@ -875,10 +875,27 @@ TensorFrontEnd::serialize(CheckpointOut &cp) const
     std::vector<uint64_t> tcpDebugTokenBits;
     std::vector<uint64_t> tcpDebugDescriptorIds;
     std::vector<uint64_t> tcpDebugModuleIds;
+    std::vector<uint64_t> snapshotValid;
+    std::vector<uint64_t> snapshotContextIds;
+    std::vector<uint64_t> snapshotDescPtrs;
+    std::vector<uint64_t> snapshotEpochs;
+    std::vector<uint64_t> snapshotOpcodes;
+    std::vector<uint64_t> snapshotBytes;
+    std::vector<uint64_t> snapshotDigests;
+    std::vector<uint64_t> snapshotDebugTids;
+    std::vector<uint64_t> snapshotDebugSeqNums;
+    std::vector<uint64_t> snapshotDebugTokenBits;
+    std::vector<uint64_t> snapshotDebugDescriptorIds;
+    std::vector<uint64_t> snapshotDebugModuleIds;
     std::vector<uint64_t> descriptorContextIds;
     std::vector<uint64_t> descriptorEpochValues;
 
     for (const auto &bundle : pendingTcpPublishes) {
+        fatal_if(bundle.descriptorSnapshot.bytes.size() != tcpDescriptorSize,
+                 "%s cannot checkpoint pending TCP publish with %zu-byte "
+                 "descriptor snapshot\n",
+                 frontendName.c_str(),
+                 bundle.descriptorSnapshot.bytes.size());
         acceptIds.push_back(bundle.acceptId);
         robTids.push_back(bundle.robKey.tid);
         robSeqNums.push_back(bundle.robKey.seqNum);
@@ -920,6 +937,25 @@ TensorFrontEnd::serialize(CheckpointOut &cp) const
         tcpDebugTokenBits.push_back(bundle.tcpQueue.debugId.tokenBits);
         tcpDebugDescriptorIds.push_back(bundle.tcpQueue.debugId.descriptorId);
         tcpDebugModuleIds.push_back(bundle.tcpQueue.debugId.moduleId);
+        snapshotValid.push_back(bundle.descriptorSnapshot.valid);
+        snapshotContextIds.push_back(bundle.descriptorSnapshot.contextId);
+        snapshotDescPtrs.push_back(bundle.descriptorSnapshot.descPtr);
+        snapshotEpochs.push_back(bundle.descriptorSnapshot.descEpoch);
+        snapshotOpcodes.push_back(
+            static_cast<uint64_t>(bundle.descriptorSnapshot.opcode));
+        for (auto byte : bundle.descriptorSnapshot.bytes) {
+            snapshotBytes.push_back(byte);
+        }
+        snapshotDigests.push_back(bundle.descriptorSnapshot.digest);
+        snapshotDebugTids.push_back(bundle.descriptorSnapshot.debugId.tid);
+        snapshotDebugSeqNums.push_back(
+            bundle.descriptorSnapshot.debugId.seqNum);
+        snapshotDebugTokenBits.push_back(
+            bundle.descriptorSnapshot.debugId.tokenBits);
+        snapshotDebugDescriptorIds.push_back(
+            bundle.descriptorSnapshot.debugId.descriptorId);
+        snapshotDebugModuleIds.push_back(
+            bundle.descriptorSnapshot.debugId.moduleId);
     }
     for (const auto &[context_id, epoch] : descriptorEpochs) {
         descriptorContextIds.push_back(context_id);
@@ -984,6 +1020,22 @@ TensorFrontEnd::serialize(CheckpointOut &cp) const
     arrayParamOut(cp, "tfePendingTcpDebugDescriptorId",
                   tcpDebugDescriptorIds);
     arrayParamOut(cp, "tfePendingTcpDebugModuleId", tcpDebugModuleIds);
+    arrayParamOut(cp, "tfePendingSnapshotValid", snapshotValid);
+    arrayParamOut(cp, "tfePendingSnapshotContextId", snapshotContextIds);
+    arrayParamOut(cp, "tfePendingSnapshotDescPtr", snapshotDescPtrs);
+    arrayParamOut(cp, "tfePendingSnapshotEpoch", snapshotEpochs);
+    arrayParamOut(cp, "tfePendingSnapshotOpcode", snapshotOpcodes);
+    arrayParamOut(cp, "tfePendingSnapshotBytes", snapshotBytes);
+    arrayParamOut(cp, "tfePendingSnapshotDigest", snapshotDigests);
+    arrayParamOut(cp, "tfePendingSnapshotDebugTid", snapshotDebugTids);
+    arrayParamOut(cp, "tfePendingSnapshotDebugSeqNum",
+                  snapshotDebugSeqNums);
+    arrayParamOut(cp, "tfePendingSnapshotDebugTokenBits",
+                  snapshotDebugTokenBits);
+    arrayParamOut(cp, "tfePendingSnapshotDebugDescriptorId",
+                  snapshotDebugDescriptorIds);
+    arrayParamOut(cp, "tfePendingSnapshotDebugModuleId",
+                  snapshotDebugModuleIds);
 }
 
 void
@@ -1021,6 +1073,18 @@ TensorFrontEnd::unserialize(CheckpointIn &cp)
     std::vector<uint64_t> tcpDebugTokenBits;
     std::vector<uint64_t> tcpDebugDescriptorIds;
     std::vector<uint64_t> tcpDebugModuleIds;
+    std::vector<uint64_t> snapshotValid;
+    std::vector<uint64_t> snapshotContextIds;
+    std::vector<uint64_t> snapshotDescPtrs;
+    std::vector<uint64_t> snapshotEpochs;
+    std::vector<uint64_t> snapshotOpcodes;
+    std::vector<uint64_t> snapshotBytes;
+    std::vector<uint64_t> snapshotDigests;
+    std::vector<uint64_t> snapshotDebugTids;
+    std::vector<uint64_t> snapshotDebugSeqNums;
+    std::vector<uint64_t> snapshotDebugTokenBits;
+    std::vector<uint64_t> snapshotDebugDescriptorIds;
+    std::vector<uint64_t> snapshotDebugModuleIds;
     std::vector<uint64_t> descriptorContextIds;
     std::vector<uint64_t> descriptorEpochValues;
     uint64_t epochCount = 0;
@@ -1082,6 +1146,22 @@ TensorFrontEnd::unserialize(CheckpointIn &cp)
     arrayParamIn(cp, "tfePendingTcpDebugDescriptorId",
                  tcpDebugDescriptorIds);
     arrayParamIn(cp, "tfePendingTcpDebugModuleId", tcpDebugModuleIds);
+    arrayParamIn(cp, "tfePendingSnapshotValid", snapshotValid);
+    arrayParamIn(cp, "tfePendingSnapshotContextId", snapshotContextIds);
+    arrayParamIn(cp, "tfePendingSnapshotDescPtr", snapshotDescPtrs);
+    arrayParamIn(cp, "tfePendingSnapshotEpoch", snapshotEpochs);
+    arrayParamIn(cp, "tfePendingSnapshotOpcode", snapshotOpcodes);
+    arrayParamIn(cp, "tfePendingSnapshotBytes", snapshotBytes);
+    arrayParamIn(cp, "tfePendingSnapshotDigest", snapshotDigests);
+    arrayParamIn(cp, "tfePendingSnapshotDebugTid", snapshotDebugTids);
+    arrayParamIn(cp, "tfePendingSnapshotDebugSeqNum",
+                 snapshotDebugSeqNums);
+    arrayParamIn(cp, "tfePendingSnapshotDebugTokenBits",
+                 snapshotDebugTokenBits);
+    arrayParamIn(cp, "tfePendingSnapshotDebugDescriptorId",
+                 snapshotDebugDescriptorIds);
+    arrayParamIn(cp, "tfePendingSnapshotDebugModuleId",
+                 snapshotDebugModuleIds);
 
     fatal_if(acceptIds.size() != pendingCount ||
              robTids.size() != pendingCount ||
@@ -1110,7 +1190,19 @@ TensorFrontEnd::unserialize(CheckpointIn &cp)
              tcpDebugSeqNums.size() != pendingCount ||
              tcpDebugTokenBits.size() != pendingCount ||
              tcpDebugDescriptorIds.size() != pendingCount ||
-             tcpDebugModuleIds.size() != pendingCount,
+             tcpDebugModuleIds.size() != pendingCount ||
+             snapshotValid.size() != pendingCount ||
+             snapshotContextIds.size() != pendingCount ||
+             snapshotDescPtrs.size() != pendingCount ||
+             snapshotEpochs.size() != pendingCount ||
+             snapshotOpcodes.size() != pendingCount ||
+             snapshotBytes.size() != pendingCount * tcpDescriptorSize ||
+             snapshotDigests.size() != pendingCount ||
+             snapshotDebugTids.size() != pendingCount ||
+             snapshotDebugSeqNums.size() != pendingCount ||
+             snapshotDebugTokenBits.size() != pendingCount ||
+             snapshotDebugDescriptorIds.size() != pendingCount ||
+             snapshotDebugModuleIds.size() != pendingCount,
              "%s checkpoint TFE pending TCP arrays have inconsistent sizes\n",
              frontendName.c_str());
     fatal_if(completionReleaseRecordOwners.size() !=
@@ -1139,7 +1231,6 @@ TensorFrontEnd::unserialize(CheckpointIn &cp)
     pendingTcpPublishes.clear();
     std::size_t release_record_index = 0;
     for (uint64_t i = 0; i < pendingCount; ++i) {
-        const bool first_pending_bundle = pendingTcpPublishes.empty();
         TfeAcceptBundle bundle;
         bundle.acceptId = acceptIds[i];
         bundle.robKey.tid = static_cast<ThreadID>(robTids[i]);
@@ -1224,11 +1315,41 @@ TensorFrontEnd::unserialize(CheckpointIn &cp)
         bundle.tcpQueue.debugId.descriptorId = tcpDebugDescriptorIds[i];
         bundle.tcpQueue.debugId.moduleId =
             static_cast<uint32_t>(tcpDebugModuleIds[i]);
-        bundle.descriptorSnapshot.valid = true;
-        bundle.descriptorSnapshot.descPtr =
-            bundle.completion.debugId.descriptorId;
-        bundle.descriptorSnapshot.digest =
-            first_pending_bundle ? lastDescriptorDigest : 0;
+        bundle.descriptorSnapshot.valid = snapshotValid[i] != 0;
+        bundle.descriptorSnapshot.contextId =
+            static_cast<ContextID>(snapshotContextIds[i]);
+        bundle.descriptorSnapshot.descPtr = snapshotDescPtrs[i];
+        bundle.descriptorSnapshot.descEpoch = snapshotEpochs[i];
+        bundle.descriptorSnapshot.opcode =
+            static_cast<XtmOpcode>(snapshotOpcodes[i]);
+        const auto snapshot_byte_offset = i * tcpDescriptorSize;
+        bundle.descriptorSnapshot.bytes.clear();
+        bundle.descriptorSnapshot.bytes.reserve(tcpDescriptorSize);
+        for (uint64_t byte = 0; byte < tcpDescriptorSize; ++byte) {
+            bundle.descriptorSnapshot.bytes.push_back(
+                static_cast<uint8_t>(
+                    snapshotBytes[snapshot_byte_offset + byte]));
+        }
+        bundle.descriptorSnapshot.digest = snapshotDigests[i];
+        bundle.descriptorSnapshot.debugId.tid =
+            static_cast<ThreadID>(snapshotDebugTids[i]);
+        bundle.descriptorSnapshot.debugId.seqNum =
+            static_cast<InstSeqNum>(snapshotDebugSeqNums[i]);
+        bundle.descriptorSnapshot.debugId.tokenBits =
+            snapshotDebugTokenBits[i];
+        bundle.descriptorSnapshot.debugId.descriptorId =
+            snapshotDebugDescriptorIds[i];
+        bundle.descriptorSnapshot.debugId.moduleId =
+            static_cast<uint32_t>(snapshotDebugModuleIds[i]);
+        LpuErrorCode snapshot_error = LpuErrorCode::None;
+        fatal_if(!parseTcpDescriptor(bundle.descriptorSnapshot.bytes,
+                                     bundle.descriptorSnapshot.parsed,
+                                     snapshot_error) ||
+                 bundle.descriptorSnapshot.digest !=
+                     descriptorDigest(bundle.descriptorSnapshot.bytes),
+                 "%s checkpoint TFE pending TCP descriptor snapshot %llu is "
+                 "invalid\n",
+                 frontendName.c_str(), static_cast<unsigned long long>(i));
         fatal_if(bundle.tcpQueue.kind != DownstreamReservationKind::TcpQueue ||
                  !bundle.downstreamReservationsCommitted(),
                  "%s checkpoint TFE pending publish is not a committed "
