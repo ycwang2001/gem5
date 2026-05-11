@@ -351,6 +351,7 @@ LPUTile::serialize(CheckpointOut &cp) const
 {
     uint32_t schemaVersion = checkpointSchemaVersion;
 
+    const_cast<LpuStatsRoot &>(stats).recordCheckpointSerialize();
     ClockedObject::serialize(cp);
     SERIALIZE_SCALAR(schemaVersion);
     paramOut(cp, "smemBase", smemBase);
@@ -438,31 +439,34 @@ LPUTile::unserialize(CheckpointIn &cp)
             restoredTraceIncludePayloadPreview);
     paramIn(cp, "traceMaxQueuedRecords", restoredTraceMaxQueuedRecords);
 
-    fatal_if(schemaVersion != checkpointSchemaVersion,
-             "%s checkpoint schema mismatch: got %u expected %u\n",
-             name(), schemaVersion, checkpointSchemaVersion);
-    fatal_if(restoredSmemBase != smemBase || restoredSmemSize != smemSize ||
-             restoredTmemSize != tmemSize ||
-             restoredCompletionEntries != completionEntries ||
-             restoredDmaQueueEntries != dmaQueueEntries ||
-             restoredTcpQueueEntries != tcpQueueEntries ||
-             restoredLdstQueueEntries != ldstQueueEntries ||
-             restoredMmaQueueEntries != mmaQueueEntries ||
-             restoredMaxOutstandingGmemPackets !=
-             maxOutstandingGmemPackets ||
-             restoredSmemProfile != smemProfile ||
-             restoredTmemProfile != tmemProfile ||
-             restoredFunctionalBackend != functionalBackend ||
-             restoredGmemRequestorName != gmemRequestorName ||
-             restoredTraceFormat != traceFormat ||
-             restoredM64FastPath != m64FastPath ||
-             restoredEnableTrace != enableTrace ||
-             restoredTraceIncludePayloadDigest != traceIncludePayloadDigest ||
-             restoredTraceIncludePayloadPreview !=
-             traceIncludePayloadPreview ||
-             restoredTraceMaxQueuedRecords != traceMaxQueuedRecords,
-             "%s checkpoint manifest does not match current config\n",
-             name());
+    if (schemaVersion != checkpointSchemaVersion) {
+        stats.recordCheckpointRestoreValidationFailure();
+        fatal("%s checkpoint schema mismatch: got %u expected %u\n",
+              name(), schemaVersion, checkpointSchemaVersion);
+    }
+    if (restoredSmemBase != smemBase || restoredSmemSize != smemSize ||
+        restoredTmemSize != tmemSize ||
+        restoredCompletionEntries != completionEntries ||
+        restoredDmaQueueEntries != dmaQueueEntries ||
+        restoredTcpQueueEntries != tcpQueueEntries ||
+        restoredLdstQueueEntries != ldstQueueEntries ||
+        restoredMmaQueueEntries != mmaQueueEntries ||
+        restoredMaxOutstandingGmemPackets != maxOutstandingGmemPackets ||
+        restoredSmemProfile != smemProfile ||
+        restoredTmemProfile != tmemProfile ||
+        restoredFunctionalBackend != functionalBackend ||
+        restoredGmemRequestorName != gmemRequestorName ||
+        restoredTraceFormat != traceFormat ||
+        restoredM64FastPath != m64FastPath ||
+        restoredEnableTrace != enableTrace ||
+        restoredTraceIncludePayloadDigest != traceIncludePayloadDigest ||
+        restoredTraceIncludePayloadPreview != traceIncludePayloadPreview ||
+        restoredTraceMaxQueuedRecords != traceMaxQueuedRecords) {
+        stats.recordCheckpointRestoreValidationFailure();
+        fatal("%s checkpoint manifest does not match current config\n",
+              name());
+    }
+    stats.recordCheckpointUnserialize();
     smemSubsystem->unserialize(cp);
     tmemSubsystem->unserialize(cp);
     completionTable->unserialize(cp);

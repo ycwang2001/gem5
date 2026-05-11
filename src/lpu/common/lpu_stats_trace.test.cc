@@ -140,6 +140,35 @@ TEST(LpuStatsRootTest, RequiredCountersCanBeRecorded)
     EXPECT_EQ(stats.o3.asyncFaultsNoSquash.value(), 1);
 }
 
+TEST(LpuStatsRootTest, ResetClearsCheckpointAndTraceCounters)
+{
+    statistics::Group stats_parent{nullptr};
+    LpuStatsRoot stats{&stats_parent};
+
+    LpuTraceSinkResp trace_resp;
+    trace_resp.acceptedRecords = 3;
+    trace_resp.droppedRecords = 2;
+
+    stats.recordCheckpointSerialize();
+    stats.recordCheckpointUnserialize();
+    stats.recordCheckpointRestoreValidationFailure();
+    stats.recordTraceResult(trace_resp);
+
+    ASSERT_EQ(stats.checkpoint.serializeCount.value(), 1);
+    ASSERT_EQ(stats.checkpoint.unserializeCount.value(), 1);
+    ASSERT_EQ(stats.checkpoint.restoreValidationFailures.value(), 1);
+    ASSERT_EQ(stats.trace.recordsEmitted.value(), 3);
+    ASSERT_EQ(stats.trace.recordsDropped.value(), 2);
+
+    stats_parent.resetStats();
+
+    EXPECT_EQ(stats.checkpoint.serializeCount.value(), 0);
+    EXPECT_EQ(stats.checkpoint.unserializeCount.value(), 0);
+    EXPECT_EQ(stats.checkpoint.restoreValidationFailures.value(), 0);
+    EXPECT_EQ(stats.trace.recordsEmitted.value(), 0);
+    EXPECT_EQ(stats.trace.recordsDropped.value(), 0);
+}
+
 TEST(LpuStatsRootTest, O3EventsEmitTrace)
 {
     statistics::Group stats_parent{nullptr};

@@ -775,6 +775,24 @@ LpuStatsRoot::recordAsyncFault(
 }
 
 void
+LpuStatsRoot::recordCheckpointSerialize()
+{
+    ++checkpoint.serializeCount;
+}
+
+void
+LpuStatsRoot::recordCheckpointUnserialize()
+{
+    ++checkpoint.unserializeCount;
+}
+
+void
+LpuStatsRoot::recordCheckpointRestoreValidationFailure()
+{
+    ++checkpoint.restoreValidationFailures;
+}
+
+void
 LpuStatsRoot::emitO3Trace(
     const XtmO3Command &cmd, const char *event, LpuStatus status,
     LpuErrorCode error, Token token_bits, uint16_t retry_reason,

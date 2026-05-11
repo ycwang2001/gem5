@@ -251,6 +251,9 @@ struct LpuStatsRoot
         LpuAsyncFaultModule module, Token token = {}, DebugId debug_id = {},
         Tick cycle = 0,
         LpuErrorCode error = LpuErrorCode::AsyncRuntimeFault);
+    void recordCheckpointSerialize();
+    void recordCheckpointUnserialize();
+    void recordCheckpointRestoreValidationFailure();
     void recordTraceResult(const LpuTraceSinkResp &resp);
 
     LpuO3Stats o3;
