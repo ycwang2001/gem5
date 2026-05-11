@@ -11,6 +11,7 @@
 #include "base/statistics.hh"
 #include "lpu/backend/tensor_functional_backend.hh"
 #include "lpu/common/LpuClockedModule.hh"
+#include "lpu/common/lpu_stats.hh"
 #include "lpu/mem/SmemSubsystem.hh"
 #include "lpu/mem/TmemSubsystem.hh"
 #include "lpu/mma/d_accumulator.hh"
@@ -39,6 +40,7 @@ class MmaEngine : public LpuClockedModule
 
     LpuStatus tryAccept(const MmaQueueEntry &entry);
     LpuStatus tryAcceptGrant(const SchedulerGrant &grant);
+    void setSharedStats(LpuStatsRoot *stats_root);
 
     bool busy() const;
     bool hasSerializableLiveState() const;
@@ -114,6 +116,7 @@ class MmaEngine : public LpuClockedModule
         uint64_t cFillBytes = 0;
         uint64_t dDrainBytes = 0;
         uint64_t backendCalls = 0;
+        uint64_t m64ActiveStarts = 0;
         uint64_t asyncFaults = 0;
     };
 
@@ -143,7 +146,7 @@ class MmaEngine : public LpuClockedModule
 
     static bool legalEntry(const MmaQueueEntry &entry);
     void ensureCommitBundle();
-    void applyStats(const CommitDelta &delta);
+    void applyStats(const CommitDelta &delta, Tick commit_cycle);
     void latchFault(LpuErrorCode error);
     LpuReqHeader engineHeader(const char *dest) const;
     SramPortReq makeSmemRead(uint32_t saddr, SramClientId client) const;
@@ -175,6 +178,8 @@ class MmaEngine : public LpuClockedModule
     std::optional<WorkItem> active;
     PendingCommit pendingCommit;
     MmaStats stats;
+    Tick statsCycle = 0;
+    LpuStatsRoot *sharedStats = nullptr;
 };
 
 } // namespace gem5::lpu

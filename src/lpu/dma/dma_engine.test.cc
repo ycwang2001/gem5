@@ -7,6 +7,7 @@
 
 #include "base/gtest/cur_tick_fake.hh"
 #include "base/statistics.hh"
+#include "lpu/common/lpu_stats.hh"
 #include "lpu/dma/dma_engine.hh"
 #include "mem/packet.hh"
 #include "sim/root.hh"
@@ -256,9 +257,11 @@ TEST(DmaEngineTest, DmaOutstandingLimitBlocksIssue)
 TEST(DmaEngineTest, DmaG2sMaterializesSmemBytes)
 {
     statistics::Group statsRoot{nullptr};
+    LpuStatsRoot sharedStats{&statsRoot};
     SmemSubsystem smem{"dma_g2s.smem", 0x40000000, 256 * 1024, &statsRoot};
     DmaEngine dma{"dma_g2s", smem, acceptCompletion,
                   Request::funcRequestorId, 4, &statsRoot};
+    dma.setSharedStats(&sharedStats);
     FakeGmemResponsePort gmem{"dma_g2s.gmem"};
     dma.getGmemPort().bind(gmem);
 
@@ -276,16 +279,22 @@ TEST(DmaEngineTest, DmaG2sMaterializesSmemBytes)
     dma.evaluate();
     smem.commitTick();
     dma.evaluate();
+    dma.commitTick();
 
     EXPECT_EQ(readSmem(smem, 128, 32), pattern);
+    EXPECT_EQ(sharedStats.dma.bytesByDirection[
+                  static_cast<unsigned>(LpuEngineDirection::Dir0)].value(),
+              32);
 }
 
 TEST(DmaEngineTest, DmaS2gPacketContainsSmemBytes)
 {
     statistics::Group statsRoot{nullptr};
+    LpuStatsRoot sharedStats{&statsRoot};
     SmemSubsystem smem{"dma_s2g.smem", 0x40000000, 256 * 1024, &statsRoot};
     DmaEngine dma{"dma_s2g", smem, acceptCompletion,
                   Request::funcRequestorId, 4, &statsRoot};
+    dma.setSharedStats(&sharedStats);
     FakeGmemResponsePort gmem{"dma_s2g.gmem"};
     dma.getGmemPort().bind(gmem);
 
@@ -305,6 +314,10 @@ TEST(DmaEngineTest, DmaS2gPacketContainsSmemBytes)
     std::copy_n(gmem.received.front()->getConstPtr<uint8_t>(), 16,
                 sent.begin());
     EXPECT_EQ(sent, pattern);
+    dma.commitTick();
+    EXPECT_EQ(sharedStats.dma.bytesByDirection[
+                  static_cast<unsigned>(LpuEngineDirection::Dir1)].value(),
+              16);
 }
 
 TEST(DmaEngineTest, DmaAsyncFaultNoO3Squash)

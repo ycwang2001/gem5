@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 
 #include "lpu/backend/reference_functional_backend.hh"
+#include "lpu/common/lpu_stats.hh"
 #include "sim/root.hh"
 
 namespace gem5
@@ -175,6 +176,7 @@ class MmaEngineTest : public testing::Test
 {
   protected:
     statistics::Group statsRoot{nullptr};
+    LpuStatsRoot sharedStats{&statsRoot};
     SmemSubsystem smem{"mma.smem", 0x40000000, 256 * 1024, &statsRoot};
     TAddrTable taddr{"mma.taddr", TmemSize, &statsRoot};
     TmemSubsystem tmem{"mma.tmem", TmemSize, &taddr, &statsRoot};
@@ -191,6 +193,12 @@ class MmaEngineTest : public testing::Test
             return resp;
         },
         &statsRoot};
+
+    void
+    SetUp() override
+    {
+        engine.setSharedStats(&sharedStats);
+    }
 
     void
     commitControlModules()
@@ -286,6 +294,10 @@ TEST_F(MmaEngineTest, BackendResultWrittenToDAndTmem)
 
     EXPECT_FALSE(engine.busy());
     ASSERT_EQ(backend.mmaCalls(), 64);
+    EXPECT_EQ(sharedStats.mma.microtilesIssued.value(), 64);
+    EXPECT_EQ(sharedStats.mma.m64WindowSlipByReason[
+                  static_cast<unsigned>(LpuM64SlipReason::None)].value(),
+              1);
     const auto result = readTmem(tmem, daddr, 0, 1024);
     EXPECT_EQ(readFp32(result, 0), 128.0f);
     EXPECT_EQ(readFp32(result, 1020), 128.0f);

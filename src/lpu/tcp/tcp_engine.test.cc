@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "base/statistics.hh"
+#include "lpu/common/lpu_stats.hh"
 #include "lpu/tcp/tcp_engine.hh"
 #include "sim/root.hh"
 
@@ -134,6 +135,7 @@ class TcpEngineTest : public testing::Test
 {
   protected:
     statistics::Group statsRoot{nullptr};
+    LpuStatsRoot sharedStats{&statsRoot};
     SmemSubsystem smem{"tcp.smem", 0x40000000, 256 * 1024, &statsRoot};
     TAddrTable taddr{"tcp.taddr", TmemSize, &statsRoot};
     TmemSubsystem tmem{"tcp.tmem", TmemSize, &taddr, &statsRoot};
@@ -149,6 +151,14 @@ class TcpEngineTest : public testing::Test
             return resp;
         },
         &statsRoot};
+
+    void
+    SetUp() override
+    {
+        smem.setSharedStats(&sharedStats);
+        tmem.setSharedStats(&sharedStats);
+        engine.setSharedStats(&sharedStats);
+    }
 
     void
     commitControlModules()
@@ -241,6 +251,9 @@ TEST_F(TcpEngineTest, LinearS2tMovesSmemBytesToTmem)
     runTicks();
 
     EXPECT_EQ(readTmem(tmem, addr, 0, 8), pattern);
+    EXPECT_EQ(sharedStats.tcp.bytesByDirection[
+                  static_cast<unsigned>(LpuEngineDirection::Dir0)].value(),
+              8);
     EXPECT_TRUE(sawCompletion(CompletionUpdateKind::ExecDone,
                               LpuErrorCode::None));
     EXPECT_TRUE(sawCompletion(CompletionUpdateKind::VisDoneOk,
@@ -260,6 +273,9 @@ TEST_F(TcpEngineTest, LinearRoundtripTmemToSmem)
     runTicks();
 
     EXPECT_EQ(readSmem(smem, 128, 8), pattern);
+    EXPECT_EQ(sharedStats.tcp.bytesByDirection[
+                  static_cast<unsigned>(LpuEngineDirection::Dir1)].value(),
+              8);
     EXPECT_TRUE(sawCompletion(CompletionUpdateKind::ExecDone,
                               LpuErrorCode::None));
     EXPECT_TRUE(sawCompletion(CompletionUpdateKind::VisDoneOk,

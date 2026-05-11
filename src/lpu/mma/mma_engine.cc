@@ -58,6 +58,12 @@ MmaEngine::MmaEngine(
 {
 }
 
+void
+MmaEngine::setSharedStats(LpuStatsRoot *stats_root)
+{
+    sharedStats = stats_root;
+}
+
 bool
 MmaEngine::legalEntry(const MmaQueueEntry &entry)
 {
@@ -183,7 +189,7 @@ MmaEngine::ensureCommitBundle()
 }
 
 void
-MmaEngine::applyStats(const CommitDelta &delta)
+MmaEngine::applyStats(const CommitDelta &delta, Tick commit_cycle)
 {
     stats.accepted += delta.accepted;
     stats.microtilesIssued += delta.microtiles;
@@ -193,6 +199,14 @@ MmaEngine::applyStats(const CommitDelta &delta)
     stats.dDrainBytes += delta.dDrainBytes;
     stats.backendCalls += delta.backendCalls;
     stats.asyncFaults += delta.asyncFaults;
+    if (sharedStats != nullptr) {
+        for (uint64_t i = 0; i < delta.microtiles; ++i) {
+            sharedStats->recordMmaMicrotileIssue();
+        }
+        for (uint64_t i = 0; i < delta.m64ActiveStarts; ++i) {
+            sharedStats->recordM64ActiveStart(commit_cycle);
+        }
+    }
 }
 
 void
@@ -658,6 +672,10 @@ MmaEngine::runBackend()
     MmaFunctionalResponse resp;
     const auto status = backend.runMma(req, resp);
     ensureCommitBundle();
+    if (active->shape.shapeId == 0x0100 && active->backendM == 0 &&
+        active->backendN == 0 && active->backendK == 0) {
+        ++pendingCommit.stats.m64ActiveStarts;
+    }
     ++pendingCommit.stats.backendCalls;
     ++pendingCommit.stats.microtiles;
     if (!status.ok()) {
@@ -767,10 +785,11 @@ MmaEngine::evaluate()
 void
 MmaEngine::commitTick()
 {
+    const Tick commit_cycle = statsCycle++;
     if (!pendingCommit.active) {
         return;
     }
-    applyStats(pendingCommit.stats);
+    applyStats(pendingCommit.stats, commit_cycle);
     pendingCommit = PendingCommit{};
 }
 

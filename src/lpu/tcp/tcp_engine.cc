@@ -28,7 +28,7 @@ dirName(TcpDirection dir)
 } // namespace
 
 TcpEngine::TcpStats::TcpStats(statistics::Group *parent)
-    : statistics::Group(parent, "tcp"),
+    : statistics::Group(parent, "tcpLocal"),
       ADD_STAT(accepted, statistics::units::Count::get(),
                "Accepted TCP operations"),
       ADD_STAT(s2tBytes, statistics::units::Byte::get(),
@@ -94,6 +94,12 @@ TcpEngine::TcpEngine(
       completionUpdate(std::move(completion_update)),
       stats(stats_parent)
 {
+}
+
+void
+TcpEngine::setSharedStats(LpuStatsRoot *stats_root)
+{
+    sharedStats = stats_root;
 }
 
 bool
@@ -288,6 +294,18 @@ TcpEngine::applyStats(const CommitDelta &delta)
     stats.splitTransforms += delta.splitTransforms;
     for (std::size_t i = 0; i < delta.asyncFaultByCode.size(); ++i) {
         stats.asyncFaultByCode[i] += delta.asyncFaultByCode[i];
+    }
+    if (sharedStats != nullptr) {
+        if (delta.s2tBytes != 0) {
+            sharedStats->recordEngineBytes(
+                LpuEngineKind::Tcp, LpuEngineDirection::Dir0,
+                delta.s2tBytes);
+        }
+        if (delta.t2sBytes != 0) {
+            sharedStats->recordEngineBytes(
+                LpuEngineKind::Tcp, LpuEngineDirection::Dir1,
+                delta.t2sBytes);
+        }
     }
 }
 

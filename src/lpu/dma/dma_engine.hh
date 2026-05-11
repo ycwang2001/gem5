@@ -12,6 +12,7 @@
 
 #include "base/statistics.hh"
 #include "lpu/common/LpuClockedModule.hh"
+#include "lpu/common/lpu_stats.hh"
 #include "lpu/dma/dma_request_port.hh"
 #include "lpu/mem/SmemSubsystem.hh"
 #include "lpu/sched/TensorScheduler.hh"
@@ -104,6 +105,7 @@ class DmaEngine : public LpuClockedModule
     ~DmaEngine() override;
 
     Port &getGmemPort();
+    void setSharedStats(LpuStatsRoot *stats_root);
     LpuStatus tryAccept(const DmaQueueEntry &entry);
     LpuStatus tryAcceptGrant(const SchedulerGrant &grant);
     void recvTimingResp(PacketPtr pkt);
@@ -248,6 +250,7 @@ class DmaEngine : public LpuClockedModule
     uint64_t nextRequestId = 1;
     PendingCommit pendingCommit;
     DmaStats stats;
+    LpuStatsRoot *sharedStats = nullptr;
 };
 
 } // namespace gem5::lpu

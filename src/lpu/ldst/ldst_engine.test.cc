@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "base/statistics.hh"
+#include "lpu/common/lpu_stats.hh"
 #include "lpu/ldst/ldst_engine.hh"
 #include "sim/root.hh"
 
@@ -77,6 +78,7 @@ class LdstEngineTest : public testing::Test
 {
   protected:
     statistics::Group statsRoot{nullptr};
+    LpuStatsRoot sharedStats{&statsRoot};
     TAddrTable taddr{"ldst.taddr", TmemSize, &statsRoot};
     TmemSubsystem tmem{"ldst.tmem", TmemSize, &taddr, &statsRoot};
     RegGroupScoreboard regGroup{"ldst.reggroup", &statsRoot};
@@ -93,6 +95,13 @@ class LdstEngineTest : public testing::Test
             return resp;
         },
         vrf, &statsRoot};
+
+    void
+    SetUp() override
+    {
+        tmem.setSharedStats(&sharedStats);
+        engine.setSharedStats(&sharedStats);
+    }
 
     void
     commitControlModules()
@@ -209,6 +218,9 @@ TEST_F(LdstEngineTest, TldWritesVrfPayloadAndReleases)
     for (uint8_t i = 0; i < 8; ++i) {
         EXPECT_EQ(reg[i], 0xa0 + i);
     }
+    EXPECT_EQ(sharedStats.ldst.bytesByDirection[
+                  static_cast<unsigned>(LpuEngineDirection::Dir0)].value(),
+              8);
     EXPECT_TRUE(regGroup.activeLockSnapshot().empty());
     EXPECT_TRUE(sawCompletion(CompletionUpdateKind::ExecDone,
                               LpuErrorCode::None));
@@ -244,6 +256,9 @@ TEST_F(LdstEngineTest, TstCapturesVrfOnceAndWritesTmem)
     for (uint8_t i = 0; i < 8; ++i) {
         EXPECT_EQ(resp->readData.data[i], 0x10 + i);
     }
+    EXPECT_EQ(sharedStats.ldst.bytesByDirection[
+                  static_cast<unsigned>(LpuEngineDirection::Dir1)].value(),
+              8);
     EXPECT_TRUE(regGroup.activeLockSnapshot().empty());
     EXPECT_TRUE(sawCompletion(CompletionUpdateKind::ExecDone,
                               LpuErrorCode::None));

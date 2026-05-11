@@ -25,7 +25,7 @@ errorIndex(LpuErrorCode error)
 } // namespace
 
 DmaEngine::DmaStats::DmaStats(statistics::Group *parent)
-    : statistics::Group(parent, "dma"),
+    : statistics::Group(parent, "dmaLocal"),
       ADD_STAT(accepted, statistics::units::Count::get(),
                "Accepted DMA operations"),
       ADD_STAT(g2sBytes, statistics::units::Byte::get(),
@@ -105,6 +105,12 @@ DmaEngine::getGmemPort()
     return gmemPort;
 }
 
+void
+DmaEngine::setSharedStats(LpuStatsRoot *stats_root)
+{
+    sharedStats = stats_root;
+}
+
 bool
 DmaEngine::isG2S(const DmaQueueEntry &entry)
 {
@@ -162,6 +168,22 @@ DmaEngine::applyStats(const CommitDelta &delta)
     if (delta.asyncFaults != 0) {
         stats.asyncFaultByCode[errorIndex(LpuErrorCode::AsyncRuntimeFault)] +=
             delta.asyncFaults;
+    }
+    if (sharedStats != nullptr) {
+        if (delta.g2sBytes != 0) {
+            sharedStats->recordEngineBytes(
+                LpuEngineKind::Dma, LpuEngineDirection::Dir0,
+                delta.g2sBytes);
+        }
+        if (delta.s2gBytes != 0) {
+            sharedStats->recordEngineBytes(
+                LpuEngineKind::Dma, LpuEngineDirection::Dir1,
+                delta.s2gBytes);
+        }
+        for (uint64_t i = 0; i < delta.gmemSendBlocked + delta.recvReqRetry;
+             ++i) {
+            sharedStats->recordGmemRetry();
+        }
     }
 }
 

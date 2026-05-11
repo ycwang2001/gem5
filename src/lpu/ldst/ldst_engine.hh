@@ -11,6 +11,7 @@
 
 #include "base/statistics.hh"
 #include "lpu/common/LpuClockedModule.hh"
+#include "lpu/common/lpu_stats.hh"
 #include "lpu/ldst/vrf_access_if.hh"
 #include "lpu/mem/TmemSubsystem.hh"
 #include "lpu/sched/TensorScheduler.hh"
@@ -63,6 +64,7 @@ class LdstEngine : public LpuClockedModule
 
     LpuStatus tryAccept(const LdstQueueEntry &entry);
     LpuStatus tryAcceptGrant(const SchedulerGrant &grant);
+    void setSharedStats(LpuStatsRoot *stats_root);
     bool busy() const;
     bool hasSerializableLiveState() const;
     Token activeToken() const;
@@ -165,6 +167,7 @@ class LdstEngine : public LpuClockedModule
     std::optional<WorkItem> active;
     PendingCommit pendingCommit;
     LdstStats stats;
+    LpuStatsRoot *sharedStats = nullptr;
 };
 
 } // namespace gem5::lpu

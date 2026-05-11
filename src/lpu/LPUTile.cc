@@ -124,10 +124,14 @@ LPUTile::LPUTile(const Params &p)
     completionTable->setSharedStats(&stats);
     smemSubsystem->setSharedStats(&stats);
     tmemSubsystem->setSharedStats(&stats);
+    tcpEngine->setSharedStats(&stats);
+    ldstEngine->setSharedStats(&stats);
+    mmaEngine->setSharedStats(&stats);
     gmemRequestorId = system->getRequestorId(this, gmemRequestorName);
     dmaEngine = std::make_unique<DmaEngine>(
         name() + ".dma", *smemSubsystem, *completionTable, gmemRequestorId,
         static_cast<uint16_t>(maxOutstandingGmemPackets), this);
+    dmaEngine->setSharedStats(&stats);
 }
 
 LPUTile::~LPUTile() = default;

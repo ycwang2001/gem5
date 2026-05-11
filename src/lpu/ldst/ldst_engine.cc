@@ -23,7 +23,7 @@ dirName(LdstDirection dir)
 } // namespace
 
 LdstEngine::LdstStats::LdstStats(statistics::Group *parent)
-    : statistics::Group(parent, "ldst"),
+    : statistics::Group(parent, "ldstLocal"),
       acceptedByDir(this, "acceptedByDir", statistics::units::Count::get(),
                     "LDST accepts by direction"),
       ADD_STAT(tldBytes, statistics::units::Byte::get(),
@@ -70,6 +70,12 @@ LdstEngine::LdstEngine(
       vrf(vrf_if),
       stats(stats_parent)
 {
+}
+
+void
+LdstEngine::setSharedStats(LpuStatsRoot *stats_root)
+{
+    sharedStats = stats_root;
 }
 
 bool
@@ -170,6 +176,18 @@ LdstEngine::applyStats(const CommitDelta &delta)
     stats.vrfWriteBytes += delta.vrfWriteBytes;
     stats.asyncFaults += delta.asyncFaults;
     stats.tmemReplay += delta.tmemReplays;
+    if (sharedStats != nullptr) {
+        if (delta.tldBytes != 0) {
+            sharedStats->recordEngineBytes(
+                LpuEngineKind::Ldst, LpuEngineDirection::Dir0,
+                delta.tldBytes);
+        }
+        if (delta.tstBytes != 0) {
+            sharedStats->recordEngineBytes(
+                LpuEngineKind::Ldst, LpuEngineDirection::Dir1,
+                delta.tstBytes);
+        }
+    }
 }
 
 LpuStatus

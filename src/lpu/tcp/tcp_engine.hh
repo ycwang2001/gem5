@@ -10,6 +10,7 @@
 
 #include "base/statistics.hh"
 #include "lpu/common/LpuClockedModule.hh"
+#include "lpu/common/lpu_stats.hh"
 #include "lpu/mem/SmemSubsystem.hh"
 #include "lpu/mem/TmemSubsystem.hh"
 #include "lpu/sched/TensorScheduler.hh"
@@ -60,6 +61,7 @@ class TcpEngine : public LpuClockedModule
 
     LpuStatus tryAccept(const TcpQueueEntry &entry);
     LpuStatus tryAcceptGrant(const SchedulerGrant &grant);
+    void setSharedStats(LpuStatsRoot *stats_root);
 
     bool busy() const;
     bool hasSerializableLiveState() const;
@@ -170,6 +172,7 @@ class TcpEngine : public LpuClockedModule
     uint64_t nextBeatId = 1;
     PendingCommit pendingCommit;
     TcpStats stats;
+    LpuStatsRoot *sharedStats = nullptr;
 };
 
 } // namespace gem5::lpu

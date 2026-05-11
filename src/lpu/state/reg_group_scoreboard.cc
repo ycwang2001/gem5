@@ -57,7 +57,7 @@ popCount(uint32_t bits)
 } // namespace
 
 RegGroupScoreboard::RegGroupStats::RegGroupStats(statistics::Group *parent)
-    : statistics::Group(parent, "reggroup"),
+    : statistics::Group(parent, "reggroupLocal"),
       ADD_STAT(tensorAcquireAccepted, statistics::units::Count::get(),
                "Accepted tensor RegGroup acquire bundles"),
       ADD_STAT(tensorAcquireStallDst, statistics::units::Count::get(),
